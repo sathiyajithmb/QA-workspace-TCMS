@@ -1,6 +1,6 @@
 import {useEffect, useState, useCallback, useRef} from 'react';
 import {createPortal} from 'react-dom';
-import {History as HistoryIcon, CalendarClock, Monitor} from 'lucide-react';
+import {History as HistoryIcon, CalendarClock} from 'lucide-react';
 import AutomationSchedules from './AutomationSchedules';
 import {Panel, Table, Field, SelectField} from '../components/ui';
 import HtmlReportViewer from '../components/HtmlReportViewer';
@@ -36,12 +36,6 @@ export default function AutomationRunner({projectId, cycleId, cycles, canLead, a
   const [viewReport,setViewReport]=useState<Row|null>(null);
   const [showHistory,setShowHistory]=useState(false);
   const [showSchedules,setShowSchedules]=useState(false);
-  const [showLocal,setShowLocal]=useState(false);
-  const localDialog=useRef<HTMLDialogElement>(null);
-  useEffect(()=>{
-    if(showLocal&&!localDialog.current?.open)localDialog.current?.showModal();
-    if(!showLocal&&localDialog.current?.open)localDialog.current.close();
-  },[showLocal]);
   const [historyLoading,setHistoryLoading]=useState(false);
   const [historyError,setHistoryError]=useState('');
   const historyDialog=useRef<HTMLDialogElement>(null);
@@ -104,51 +98,43 @@ export default function AutomationRunner({projectId, cycleId, cycles, canLead, a
   };
   return <>
     {headerActions&&canLead&&createPortal(<button className="automation-history-button" aria-label="Schedule" aria-haspopup="dialog" onClick={()=>setShowSchedules(true)}><CalendarClock size={16}/><span>Schedule</span></button>,headerActions)}
-    {headerActions&&canLead&&createPortal(<button className="automation-history-button" aria-label="Local" aria-haspopup="dialog" onClick={()=>{setError('');setMessage('');setShowLocal(true);}}><Monitor size={16}/><span>Local</span></button>,headerActions)}
     {headerActions&&createPortal(<button className="automation-history-button" aria-label="History" title="View the last 10 automation runs" aria-haspopup="dialog" onClick={()=>void openHistory()}><HistoryIcon size={16}/><span>History</span><span className="automation-history-count">{recentRuns.length}</span></button>,headerActions)}
     {canLead&&<AutomationSchedules open={showSchedules} onClose={()=>setShowSchedules(false)} projectId={projectId} cycleId={cycleId} cycles={cycles} api={api}/>}
-    <Panel title="Run automation">
-      <p>Run a Bitbucket pipeline and receive JUnit results and an HTML report for the selected cycle. Use Local above to run a script directly on the runner PC.</p>
+    <Panel title="Run local automation">
+      <p>Choose a local script and report cycle. The runner executes the script and uploads its JUnit and HTML reports here.</p>
       <SelectField label="Report cycle" value={selectedCycle} onChange={v=>setSelectedCycle(Number(v))} items={cycles.map(c=>({value:c.id,label:c.name}))}/>
-      {canLead&&<div className="automation-run-options">
-      <button disabled={busy||!selectedCycle||!ready.config||!ready.credentials_configured||!ready.callback_configured} onClick={()=>void task(async()=>{
-        const run=await api('/automation/runs',{method:'POST',body:JSON.stringify({cycle_id:selectedCycle})});
-        await load();if(run.error)setError(run.error);else setMessage(`Run #${run.id} started. Results will appear after the runner uploads its report.`);
-      })}>Run on Bitbucket</button>
-      </div>}
+      {!localRunner.configured?<p className="warning">Local runner is not configured.</p>:
+        <p role="status">{localRunner.online?'Local runner is online.':'Local runner is offline.'}</p>}
+      {localRunner.online&&<SelectField label="Local .sh script" value={selectedScript} onChange={setSelectedScript} items={localRunner.scripts.map(script=>({value:script,label:script}))}/>}
+      {localRunner.online&&localRunner.scripts.length===0&&<p role="status">No .sh scripts found in the configured local-run scripts folder.</p>}
+      {localRunActive&&<p role="status">A local automation run is queued or running. Wait for it to finish before starting another.</p>}
+      <p className="resource-hint">Forward "$@" to pytest, or write reports to QA_JUNIT_XML and QA_HTML_REPORT. Results appear in Automation history.</p>
+      {error&&<p role="alert" className="warning">{error}</p>}{message&&<p role="status">{message}</p>}
+      {canLead&&<button disabled={busy||!selectedCycle||!selectedScript||!localRunner.online||localRunActive} onClick={()=>void task(async()=>{
+        const run=await api('/automation/runs/local',{method:'POST',body:JSON.stringify({cycle_id:selectedCycle,script:selectedScript})});
+        await load();setMessage(`Local run #${run.id} (${selectedScript}) queued.`);
+      })}>Run locally</button>}
       {canLead&&<details className="automation-bitbucket-settings">
-        <summary>Bitbucket settings</summary>
+        <summary>Bitbucket (optional)</summary>
+        <p>Configure and trigger a Bitbucket pipeline if needed. Local automation is the default.</p>
         {!ready.credentials_configured&&<p className="warning">Bitbucket needs BITBUCKET_API_TOKEN on the backend. For an Atlassian API token, also set BITBUCKET_EMAIL. This does not affect Local Run.</p>}
         {!ready.callback_configured&&<p className="warning">Set QA_PUBLIC_URL to this app’s URL reachable from the Bitbucket runner. This does not affect Local Run.</p>}
         <div className="grid">{(['workspace','repository','branch','pipeline'] as const).map(name=><Field key={name} name={name} label={{workspace:'Bitbucket workspace',repository:'Repository slug',branch:'Branch',pipeline:'Custom pipeline name'}[name]} value={config[name]} onChange={value=>setConfig(prev=>({...prev,[name]:value}))}/>)}</div>
+        <button disabled={busy||!selectedCycle||!ready.config||!ready.credentials_configured||!ready.callback_configured} onClick={()=>void task(async()=>{
+          const run=await api('/automation/runs',{method:'POST',body:JSON.stringify({cycle_id:selectedCycle})});
+          await load();if(run.error)setError(run.error);else setMessage(`Run #${run.id} started. Results will appear after the runner uploads its report.`);
+        })}>Run on Bitbucket</button>
         <button disabled={busy} onClick={()=>void task(async()=>{
           await api(`/automation/bitbucket?project_id=${projectId}`,{method:'PUT',body:JSON.stringify(config)});
           setReady(await api(`/automation/bitbucket?project_id=${projectId}`));setMessage('Bitbucket settings saved.');
         })}>Save Bitbucket settings</button>
       </details>}
-      {!showLocal&&error&&<p role="alert" className="warning">{error}</p>}{!showLocal&&message&&<p role="status">{message}</p>}
     </Panel>
-    {canLead&&<dialog ref={localDialog} className="automation-history-dialog automation-local-dialog" aria-labelledby="automation-local-title" onCancel={event=>{if(busy)event.preventDefault();else setShowLocal(false);}}>
-      <div className="automation-history-header"><h2 id="automation-local-title">Run local automation</h2><button className="secondary" disabled={busy} onClick={()=>setShowLocal(false)}>Close</button></div>
-      <p>Run a .sh script directly on the runner PC. Put the project path, environment setup and test command in that script.</p>
-      <SelectField label="Report cycle" value={selectedCycle} onChange={v=>setSelectedCycle(Number(v))} items={cycles.map(c=>({value:c.id,label:c.name}))}/>
-      {!localRunner.configured?<p className="warning">Local runner is not configured on the 88 PC.</p>:
-        <p role="status">{localRunner.online?'Local runner on 88 PC is online.':'Local runner on 88 PC is offline.'}</p>}
-      {localRunner.online&&<SelectField label="Local .sh script" value={selectedScript} onChange={setSelectedScript} items={localRunner.scripts.map(script=>({value:script,label:script}))}/>}
-      {localRunner.online&&localRunner.scripts.length===0&&<p role="status">No .sh scripts found in the 88 PC local-run scripts folder.</p>}
-      {localRunActive&&<p role="status">A local automation run is queued or running. Wait for it to finish before starting another.</p>}
-      <p className="resource-hint">Scripts appear here from the runner’s configured scripts folder. Forward "$@" to pytest, or write reports to QA_JUNIT_XML and QA_HTML_REPORT. Results appear in the same run history as Bitbucket.</p>
-      {error&&<p role="alert" className="warning">{error}</p>}{message&&<p role="status">{message}</p>}
-      <button disabled={busy||!selectedCycle||!selectedScript||!localRunner.online||localRunActive} onClick={()=>void task(async()=>{
-        const run=await api('/automation/runs/local',{method:'POST',body:JSON.stringify({cycle_id:selectedCycle,script:selectedScript})});
-        await load();setMessage(`Local run #${run.id} (${selectedScript}) queued on the 88 PC.`);
-      })}>Run locally</button>
-    </dialog>}
     <Panel title="Run reports">
       <p>Last 10 runs for this project, newest first.</p>
           <Table headers={['Run','Started','Cycle','Source / script','Result','Report',...(canLead?['Actions']:[])]}>
             {recentRuns.map(run=>{const outcome=runOutcome(run);return <tr key={run.id}>
-              <td>#{run.id}</td><td>{runTime(run.created_at)}</td><td>{cycles.find(c=>c.id===run.cycle_id)?.name??run.cycle_id}</td>                            <td>{run.source==='local'?<>Local (88 PC)<br/>{run.local_script}</>:<>{run.branch}<br/>{run.pipeline}</>}</td>
+              <td>#{run.id}</td><td>{runTime(run.created_at)}</td><td>{cycles.find(c=>c.id===run.cycle_id)?.name??run.cycle_id}</td><td>{run.source==='local'?<>Local<br/>{run.local_script}</>:<>{run.branch}<br/>{run.pipeline}</>}</td>
               <td><span className={`automation-run-status ${outcome.tone}`}>{outcome.label}</span></td>
               <td>{run.html_report_url?<button onClick={()=>setViewReport({...run})}>View HTML report</button>:run.report?'Results received':'No report received'}</td>
               {canLead&&<td>{run.source!=='local'&&<button disabled={busy} onClick={()=>void task(async()=>{await api(`/automation/runs/${run.id}/refresh`,{method:'POST'});await load();})}>Refresh status</button>}</td>}
