@@ -130,3 +130,46 @@ test('an explicitly restored person receives new tracker tasks again', async () 
   assert.equal(result.people.length,1)
   assert.equal(result.people[0].tasks.length,1)
 })
+
+test('a board task deleted without archiving its tracker row is brought back by sync', async () => {
+  const {reconcileTracker}=await import('../src/pm/lib/trackerSync.js')
+  const person={id:'p1',name:'Alice',deleted:false,tasks:[],log:[]}
+  const sprints=[{id:'sp_tracker_1',name:'Sprint'}]
+  const active={1:[{id:7,item_id:'ITEM-07',tester:'Alice',task:'Deleted on board',status:'Not Started'}]}
+  const archived={1:[]} // the tracker API leaves archived rows out of its item list
+  const trackerSprints=[{id:1,name:'Sprint'}]
+  assert.equal(reconcileTracker([person],sprints,trackerSprints,active).people[0].tasks.length,1)
+  assert.equal(reconcileTracker([person],sprints,trackerSprints,archived).people[0].tasks.length,0)
+})
+
+test('archiveTrackerItems archives each distinct tracker row and fails loudly', async () => {
+  const {archiveTrackerItems}=await import('../src/pm/lib/trackerSync.js')
+  const calls=[]
+  globalThis.fetch=async(url,init)=>{calls.push([url,init.method]);return new Response('{}',{status:200})}
+  await archiveTrackerItems(['ri_7','ri_7','ri_9',undefined,'tk_local'])
+  assert.deepEqual(calls.sort(),[
+    ['/api/resources/items/7/archive?archived=true','PATCH'],
+    ['/api/resources/items/9/archive?archived=true','PATCH']
+  ])
+  globalThis.fetch=async()=>new Response('{}',{status:500})
+  await assert.rejects(()=>archiveTrackerItems(['ri_7']),/500/)
+})
+
+test('confirmLeave lets you go when nothing is unsaved, and asks when something is', async () => {
+  const {confirmLeave,setUnsavedGuard,setLeavePrompt,isLeaving}=await import('../src/pm/lib/unsavedGuard.js')
+  setUnsavedGuard(null)
+  assert.equal(await confirmLeave(),true)
+  let dirty=false,saved=0
+  setUnsavedGuard({isDirty:()=>dirty,save:async()=>{saved++;dirty=false}})
+  assert.equal(await confirmLeave(),true)
+  assert.equal(isLeaving(),false)
+  dirty=true
+  setLeavePrompt(({resolve})=>resolve(false)) // user picks "Stay"
+  assert.equal(await confirmLeave(),false)
+  assert.equal(isLeaving(),false)
+  setLeavePrompt(async({save,resolve})=>{await save();resolve(true)}) // "Save and leave"
+  assert.equal(await confirmLeave(),true)
+  assert.equal(saved,1)
+  assert.equal(isLeaving(),true)
+  setUnsavedGuard(null)
+})

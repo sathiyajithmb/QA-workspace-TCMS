@@ -266,6 +266,29 @@ export async function pushItem(itemId, body, updatedAt) {
   if (!res.ok) throw new Error(`Server answered ${res.status}`)
 }
 
+/**
+ * Removes board tasks' tracker rows from the tracker. A task that came from (or
+ * was sent to) the tracker has a `trackerId` like `ri_12`; deleting only the
+ * board copy makes the next sync bring it straight back, because the tracker
+ * still lists it. Archiving is the tracker's own way of removing a task, and
+ * sync already skips archived rows. Tasks with no tracker row are ignored.
+ * Throws if any row could not be archived, so the caller can keep the task.
+ */
+export async function archiveTrackerItems(trackerIds) {
+  const ids = [...new Set((trackerIds || []).filter(Boolean))]
+  await Promise.all(
+    ids.map(async (trackerId) => {
+      const itemId = /^ri_(\d+)$/.exec(String(trackerId))?.[1]
+      if (!itemId) return
+      const res = await fetch(`/api/resources/items/${itemId}/archive?archived=true`, {
+        method: 'PATCH',
+        credentials: 'include'
+      })
+      if (!res.ok) throw new Error(`Server answered ${res.status}`)
+    })
+  )
+}
+
 /** The tracker's own copy of a board sprint, so its tasks have a Tasks page too. */
 export async function createTrackerSprint(name) {
   const res = await fetch('/api/resources/sprints', {

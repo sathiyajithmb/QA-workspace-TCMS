@@ -13,6 +13,7 @@ import {
 import { initScrum, persistScrum, fetchScrum, mirrorScrum, rememberPending, clearPending, normalizeBoard } from './scrumStore'
 import { mergeBoard, sameBoard } from './boardMerge'
 import { createItem, createTrackerSprint, fetchTracker, pushItem, reconcileTracker, trackerSignature } from './trackerSync'
+import { isLeaving, setUnsavedGuard } from './unsavedGuard'
 
 const ScrumContext = createContext(null)
 const NO_FEATURES = []
@@ -248,6 +249,47 @@ export function ScrumProvider({ page, session = null, statsSlot, children }) {
       if (acknowledged && !hasConflict.current && !sameBoard(savedBoard.current.board, latest.current)) setSyncTick((tick) => tick + 1)
     }
   }, [])
+
+  /**
+   * True while the screen holds edits the database has not acknowledged. The
+   * saved baseline only moves once a save is acknowledged, so a save still in
+   * flight counts as unsaved too (background refreshes do not).
+   */
+  const isDirty = useCallback(() => !sameBoard(savedBoard.current.board, latest.current), [])
+
+  /**
+   * Saves right now and resolves once the database has everything; used before
+   * leaving the page. Waits out a save that is already running, and throws if
+   * the save fails or conflicts, so the caller never leaves believing it worked.
+   */
+  const saveNow = useCallback(async () => {
+    const deadline = Date.now() + 20000
+    while (Date.now() < deadline) {
+      if (hasConflict.current) throw new Error('Another user changed the same field. Reload the board and review your changes.')
+      if (requestBusy.current) {
+        await new Promise((resolve) => setTimeout(resolve, 50))
+        continue
+      }
+      if (sameBoard(savedBoard.current.board, latest.current)) return true
+      await flushBoard()
+    }
+    throw new Error('The save is taking too long. Please try again.')
+  }, [flushBoard])
+
+  // While the board is open, the app can ask whether leaving would lose edits.
+  useEffect(() => {
+    setUnsavedGuard({ isDirty, save: saveNow })
+    const warn = (event) => {
+      if (!isDirty() || isLeaving()) return
+      event.preventDefault()
+      event.returnValue = ''
+    }
+    window.addEventListener('beforeunload', warn)
+    return () => {
+      setUnsavedGuard(null)
+      window.removeEventListener('beforeunload', warn)
+    }
+  }, [isDirty, saveNow])
 
   const saveSprint = useCallback(async (id, patch) => {
     // A background refresh may already be in progress. Wait instead of silently skipping Save.

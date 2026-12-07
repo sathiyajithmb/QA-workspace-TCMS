@@ -37,6 +37,7 @@ import { useScrum } from '../lib/scrumState'
 import AddTasks from '../components/AddTasks'
 import TaskDialog from '../components/TaskDialog'
 import PlanningSummaryDialog from '../components/PlanningSummaryDialog'
+import { archiveTrackerItems } from '../lib/trackerSync'
 
 const pillClass = (status) => `pill ${status.toLowerCase().replace(/\s+/g, '-')}`
 
@@ -283,8 +284,15 @@ export default function Planning({ trackerView = undefined, toolsRef, sharedSpri
   /** Reassigning here is the same move the board makes by drag and drop. */
   const reassign = (taskId, toPersonId) => setPeople((list) => moveTask(list, taskId, toPersonId))
 
-  const removeTask = (personId, task) => {
+  const removeTask = async (personId, task) => {
     if (task.title.trim() && !window.confirm(`Delete "${task.title.trim()}"?`)) return
+    // Remove the tracker row first, or the next sync would put the task back.
+    try {
+      await archiveTrackerItems([task.trackerId])
+    } catch (error) {
+      window.alert(`Could not delete "${task.title.trim() || 'this task'}": ${error.message}. Nothing was changed.`)
+      return
+    }
     setPeople((list) =>
       list.map((p) =>
         p.id === personId ? { ...p, tasks: p.tasks.filter((t) => t.id !== task.id) } : p
@@ -350,8 +358,16 @@ export default function Planning({ trackerView = undefined, toolsRef, sharedSpri
     if (markedIds.length) setPeople((list) => moveTasks(list, markedIds, personId))
   }
 
-  const bulkRemove = () => {
+  const bulkRemove = async () => {
     if (!markedIds.length || !window.confirm(`Delete ${markedIds.length} task(s)? This cannot be undone.`)) {
+      return
+    }
+    // Remove the tracker rows first, or the next sync would put the tasks back.
+    const trackerIds = marked.map(({ task }) => task.trackerId)
+    try {
+      await archiveTrackerItems(trackerIds)
+    } catch (error) {
+      window.alert(`Could not delete the selected tasks: ${error.message}. Nothing was changed on the board; try again.`)
       return
     }
     setPeople((list) => removeTasks(list, markedIds))

@@ -6,6 +6,8 @@ import ResourceRoadmap from './ResourceRoadmap';
 import ResourceRca from './ResourceRca';
 import ResourceTaskDetails from './ResourceTaskDetails';
 import {ScrumProvider,useScrum} from '../pm/lib/scrumState';
+// @ts-ignore -- plain JS module
+import {confirmLeave} from '../pm/lib/unsavedGuard';
 import {sprintLabel,spentHours,isCurrentSprint} from '../pm/lib/scrum';
 import {bugTrend,chartPoints} from '../pm/lib/bugTrend';
 import Scrum from '../pm/pages/Scrum';
@@ -214,6 +216,7 @@ function ResourceOverview({api,embeddedSprint,sharedSprint,onSharedSprint,action
   const input=(key:string,label:string,type='text',list?:string)=><label key={key}>{label}<input type={type} list={list} value={editor?.draft[key]??''} required={['item_id','task','status'].includes(key)} min={type==='number'?0:undefined} step={['test_cases','defects'].includes(key)?1:type==='number'?'any':undefined} maxLength={type==='text'?key==='task'?10000:200:undefined} onChange={e=>setEditor(prev=>prev?{...prev,draft:{...prev.draft,[key]:e.target.value}}:null)}/></label>;
   // Tasks (from Planning) opens the tracker for the sprint chosen there: it makes sure the tracker has that sprint and its tasks first.
   const openPlanningTasks=async()=>{
+    if(!await confirmLeave())return;
     setBusy(true);setError('');
     try{
       if(sharedSprint){const ask=new CustomEvent('qa-sync-tracker',{detail:{name:sharedSprint,promise:undefined as Promise<void>|undefined}});window.dispatchEvent(ask);await ask.detail.promise;}

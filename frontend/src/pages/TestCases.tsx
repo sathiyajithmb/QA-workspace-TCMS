@@ -165,11 +165,7 @@ export default function TestCases({projectId, canWrite, api, onChanged}: Props) 
     <Panel title="Excel import">
       <button type="button" disabled={!projectId||!canWrite||busy} aria-describedby="excel-import-help" onClick={()=>fileInput.current?.click()}>{busy?'Importing...':'Import Excel'}</button>
       <input ref={fileInput} type="file" accept=".xlsx" style={{display:'none'}} disabled={!projectId||!canWrite||busy} onChange={event=>{const file=event.target.files?.[0];event.target.value='';if(file)void importExcel(file);}}/>
-      <p id="excel-import-help">{!projectId?'Select a project from Workspace first. If the list is empty, an administrator must add you to a project with the Tester role or higher.':!canWrite?'Import requires the Tester role or higher in this project.':'Choose an Excel workbook to save its test cases to the selected project.'}</p>
-      <p>Upload an .xlsx workbook up to 5 MB. Your worksheet can use: -, Feature, Test Scenario, Preconditions, Test Steps, Expected Result, Priority, Test Type, Actual Result and Status.</p>
-      <p>Test Steps can contain numbered lines of plain text. The original title / priority / kind format with JSON steps is also supported.</p>
-      <p>Spreadsheet results are displayed as imported information. Record execution attempts separately in Execution.</p>
-      <p>All imported columns appear in the table above. Scroll horizontally to see every column, or click a title to open the case details.</p>
+      {(!projectId||!canWrite)&&<p id="excel-import-help">{!projectId?'Select a project from Workspace first. If the list is empty, an administrator must add you to a project with the Tester role or higher.':'Import requires the Tester role or higher in this project.'}</p>}
       {projectId>0&&!canWrite&&<p>Your project role allows viewing only. Ask an administrator for permission to import or edit cases.</p>}
       {busy&&<p role="status">Importing workbook...</p>}
       {importResult&&<div role="status">
