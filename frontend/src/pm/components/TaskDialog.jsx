@@ -22,6 +22,7 @@ import {
   touchTask
 } from '../lib/scrum'
 import { useScrum } from '../lib/scrumState'
+import RichTextEditor from './RichTextEditor'
 
 const slug = (s) => String(s).toLowerCase().replace(/\s+/g, '-')
 const resultClass = (r) => `pill result-${slug(r)}`
@@ -250,12 +251,12 @@ export default function TaskDialog({ taskId, onClose }) {
 
             <section className="td-block">
               <h3>Description</h3>
-              <textarea
-                className="td-area"
-                rows={4}
+              <RichTextEditor
+                label="Description"
                 value={task.notes}
+                minHeight={110}
                 placeholder="Describe the task: blockers, links, next step…"
-                onChange={(e) => update({ notes: e.target.value })}
+                onChange={(notes) => update({ notes })}
               />
             </section>
 
@@ -264,12 +265,12 @@ export default function TaskDialog({ taskId, onClose }) {
                 Test details &amp; results
                 {task.testedAt && <small>updated {new Date(task.testedAt).toLocaleString()}</small>}
               </h3>
-              <textarea
-                className="td-area td-area-big"
-                rows={12}
+              <RichTextEditor
+                label="Test details and results"
                 value={task.testDetails}
+                minHeight={240}
                 placeholder="Steps performed, what was observed, expected vs actual, evidence links…"
-                onChange={(e) => updateTesting({ testDetails: e.target.value })}
+                onChange={(testDetails) => updateTesting({ testDetails })}
               />
               <div className="td-pair">
                 <label>

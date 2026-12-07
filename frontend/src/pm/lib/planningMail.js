@@ -1,4 +1,5 @@
 import { bugTrend } from './bugTrend'
+import { toPlainText } from './richText'
 import { formatDay, isCurrentSprint, sprintLabel, sprintRange, spentHours, todayISO } from './scrum'
 
 // Public address of the app, set by whoever builds a summary; task links in the
@@ -274,7 +275,7 @@ export function standupSummary({ people, sprintId = null, sprintName = '', day, 
     if (tasks.length) {
       html += '<ul style="padding-left:20px;margin:4px 0">'
       for (const t of tasks) {
-        const detail = t.notes.trim()
+        const detail = toPlainText(t.notes).trim()
         lines.push(`  - [${t.status}] ${titleText(t)}${detail ? ` — ${detail.replace(/\n/g, ' ')}` : ''}`)
         html += `<li style="margin:2px 0">${titleHtml(t)} <span style="color:#6b7280">· ${esc(t.status)}</span>${detail ? `<br/><span style="color:#374151">${esc(detail).replace(/\n/g, '<br/>')}</span>` : ''}</li>`
       }

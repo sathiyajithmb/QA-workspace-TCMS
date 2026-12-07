@@ -1,3 +1,5 @@
+import { toPlainText } from './richText.js'
+
 /** Where a task stands in the sprint; "To Do" is the default for a new one. */
 export const SCRUM_STATUSES = ['To Do', 'In Progress', 'Blocked', 'Done', 'Closed']
 
@@ -753,7 +755,7 @@ export function filterBoard(
         if (hideDone && !isOpen(task)) return false
         if (statuses.size && !statuses.has(task.status)) return false
         // A search for a name keeps that person's tasks, not just matching titles.
-        if (q && !personMatches && !`${task.title} ${task.notes}`.toLowerCase().includes(q)) {
+        if (q && !personMatches && !`${task.title} ${toPlainText(task.notes)}`.toLowerCase().includes(q)) {
           return false
         }
         return true
