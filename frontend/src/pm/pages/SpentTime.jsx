@@ -75,7 +75,7 @@ function boardEntries(people, sprints) {
   return out
 }
 
-export default function SpentTime({ sharedSprint = '', onSharedSprint }) {
+export default function SpentTime({ sharedSprint = '', onSharedSprint, readOnly = false }) {
   const { people, sprints, reload, store } = useScrum()
   const [error, setError] = useState('')
   const [range, setRange] = useState(() => ({ from: monthStart(), to: isoDate(new Date()) }))
@@ -251,8 +251,8 @@ export default function SpentTime({ sharedSprint = '', onSharedSprint }) {
           type="button"
           className="primary"
           onClick={doReload}
-          disabled={reloading}
-          title="Time logged on the board loads on its own. Reload re-reads it from the server."
+          disabled={reloading||readOnly}
+          title={readOnly?"Read-only mode":"Time logged on the board loads on its own. Reload re-reads it from the server."}
         >
           ↻ {reloading ? 'Loading…' : 'Reload'}
         </button>
@@ -327,8 +327,8 @@ export default function SpentTime({ sharedSprint = '', onSharedSprint }) {
         <button
           type="button"
           className="primary"
-          disabled={!selectedMembers.length}
-          title={selectedMembers.length === 1 ? `Day-by-day timetable for ${selectedMembers[0]}` : 'Day-by-day timetable — opens on the first selected member'}
+          disabled={!selectedMembers.length||readOnly}
+          title={readOnly?"Read-only mode":selectedMembers.length === 1 ? `Day-by-day timetable for ${selectedMembers[0]}` : 'Day-by-day timetable — opens on the first selected member'}
           onClick={() => setDetailMember(selectedMembers[0])}
         >
           More details
@@ -347,8 +347,8 @@ export default function SpentTime({ sharedSprint = '', onSharedSprint }) {
         format={format}
         sort={sort}
         onSort={onSort}
-        onDrill={colField === 'member' ? setDetailMember : undefined}
-        onRowClick={canOpenTasks ? (title) => taskIdFor.get(title) && setOpenTaskId(taskIdFor.get(title)) : undefined}
+        onDrill={!readOnly&&colField === 'member' ? setDetailMember : undefined}
+        onRowClick={!readOnly&&canOpenTasks ? (title) => taskIdFor.get(title) && setOpenTaskId(taskIdFor.get(title)) : undefined}
       />
 
       {openTaskId && <TaskDialog taskId={openTaskId} onClose={() => setOpenTaskId(null)} />}

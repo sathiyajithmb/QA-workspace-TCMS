@@ -1,5 +1,5 @@
 import {useEffect, useRef, useState} from 'react';
-import {CheckCircle2, ChevronDown, ChevronUp, Clock, Info, Pencil, Play, Plus, Square, Trash2, Users, X} from 'lucide-react';
+import {CheckCircle2, ChevronDown, ChevronUp, Clock, Info, Paperclip, Pencil, Play, Plus, Square, Trash2, Users, X} from 'lucide-react';
 import {Table} from '../components/ui';
 
 type Item = {id:number;archived:boolean} & Record<string,any>;
@@ -26,11 +26,14 @@ export default function ResourceTaskDetails({item,sprint,api,members=[],related=
   const [editNotes,setEditNotes]=useState(false);
   const [notes,setNotes]=useState(item.comment||'');
   const [removeId,setRemoveId]=useState<number|null>(null);
+  const [attachments,setAttachments]=useState<Row[]>([]);
+  const [showAttachments,setShowAttachments]=useState(false);
+  type Row={id:number;filename:string;[key:string]:any};
   const base=`/resources/items/${item.id}`;
   useEffect(()=>{
     dialog.current?.showModal();
     let active=true;
-    void api(`${base}/timesheets`).then(rows=>{if(active)setEntries(rows);}).catch(e=>{if(active)setError(String(e));}).finally(()=>{if(active)setLoading(false);});
+    void Promise.all([api(`${base}/timesheets`),api(`${base}/attachments`)]).then(([rows,attachs])=>{if(active){setEntries(rows);setAttachments(attachs);}}).catch(e=>{if(active)setError(String(e));}).finally(()=>{if(active)setLoading(false);});
     return()=>{active=false;};
   },[api,base]);
   const dayOf=(value:string)=>localInput(value).slice(0,10);
@@ -66,6 +69,21 @@ export default function ResourceTaskDetails({item,sprint,api,members=[],related=
     const timer=window.setInterval(()=>setNow(Date.now()),1000);
     return()=>window.clearInterval(timer);
   },[running]);
+  const attach=(files:FileList|null)=>{
+    if(!files?.length)return;
+    void run(async()=>{
+      for(const file of Array.from(files)){
+        const body=new FormData();
+        body.append('file',file);
+        await api(`${base}/attachments`,{method:'POST',body});
+      }
+      setAttachments(await api(`${base}/attachments`));
+    },'File attached.');
+  };
+  const removeAttach=(f:Row)=>{
+    if(!window.confirm(`Remove ${f.filename}?`))return;
+    void run(async()=>{await api(`/resources/attachments/${f.id}`,{method:'DELETE'});setAttachments(cur=>cur.filter(x=>x.id!==f.id));},'');
+  };
   const run=async(action:()=>Promise<void>,success:string)=>{
     setBusy(true);setError('');setMessage('');
     try{await action();setEntries(await api(`${base}/timesheets`));await onChanged();setMessage(success);}
@@ -92,6 +110,7 @@ export default function ResourceTaskDetails({item,sprint,api,members=[],related=
   const OPTIONS:Record<string,string[]>={status:['Not Started','In Progress','Blocked','Completed','Closed'],priority:['Low','Medium','High']};
   const selectField=(key:string,label:string)=><div key={key}><dt><label htmlFor={`task-field-${key}`}>{label}</label></dt><dd><select id={`task-field-${key}`} disabled={busy} value={item[key]||''} onChange={e=>saveField(key,e.target.value,'text')}>{Array.from(new Set([...(OPTIONS[key]||[]),item[key]||''].filter(Boolean))).map(v=><option key={v}>{v}</option>)}{!item[key]&&<option value="">—</option>}</select></dd></div>;
   const field=(key:string,label:string,type:string,list?:string)=><div key={key}><dt><label htmlFor={`task-field-${key}`}>{label}</label></dt><dd><input id={`task-field-${key}`} key={`${key}-${item[key]??''}`} type={type} list={list} step={type==='number'?'any':undefined} disabled={busy} defaultValue={item[key]??''} onBlur={e=>saveField(key,e.target.value,type)} onKeyDown={e=>{if(e.key==='Enter')(e.target as HTMLInputElement).blur();}}/></dd></div>;
+  const insertTable=()=>{const table='| Column 1 | Column 2 | Column 3 |\n|---|---|---|\n| Row 1, Col 1 | Row 1, Col 2 | Row 1, Col 3 |\n| Row 2, Col 1 | Row 2, Col 2 | Row 2, Col 3 |\n';setNotes(notes+(notes?'\n':'')+table);};
   const logged=entries.reduce((sum,entry)=>sum+(new Date(entry.end_at??now).getTime()-new Date(entry.start_at).getTime())/1000,0);
   return <dialog ref={dialog} className="task-details" aria-labelledby="task-details-title" onCancel={event=>{if(busy)event.preventDefault();else onClose();}}>
     <header className="task-details-header"><div><div className="task-details-title"><h2 id="task-details-title">{item.item_id}</h2><span className="resource-status">{item.status}</span>{item.archived&&<span className="resource-status">Archived</span>}</div><p>{item.task}</p><small>Related: {sprint}</small></div><button className="secondary task-close" aria-label="Close task details" disabled={busy} onClick={onClose}><X size={20}/></button></header>
@@ -104,7 +123,8 @@ export default function ResourceTaskDetails({item,sprint,api,members=[],related=
           {draft&&draft.id===null&&draftRow(draft)}{entries.map(entry=>draft?.id===entry.id?draftRow(draft):<tr key={entry.id}><td><strong>{entry.member}</strong>{entry.note&&<small className="task-entry-note">{entry.note}</small>}</td><td>{dateTime(entry.start_at)}</td><td>{entry.end_at?dateTime(entry.end_at):<span className="task-live-time">Running</span>}</td><td>{duration((new Date(entry.end_at??now).getTime()-new Date(entry.start_at).getTime())/1000)}</td><td>{entry.end_at&&removeId!==entry.id&&<button className="secondary" aria-label={`Edit timesheet for ${entry.member} at ${dateTime(entry.start_at)}`} disabled={busy||item.archived} onClick={()=>startEdit(entry)}><Pencil size={14}/></button>}{entry.end_at&&(removeId===entry.id?<div className="resource-actions"><button className="secondary" disabled={busy} onClick={()=>setRemoveId(null)}>Cancel</button><button disabled={busy} onClick={()=>void run(async()=>{await api(`${base}/timesheets/${entry.id}`,{method:'DELETE'});setRemoveId(null);},'Timesheet deleted. Actual hours updated.')}>Delete</button></div>:<button className="secondary" aria-label={`Delete timesheet for ${entry.member} at ${dateTime(entry.start_at)}`} disabled={busy} onClick={()=>setRemoveId(entry.id)}><Trash2 size={14}/></button>)}{!item.archived&&<button className="secondary" aria-label="Add timesheet row" title="Add timesheet" disabled={busy||!!draft} onClick={()=>startNew(dayOf(entry.start_at))}><Plus size={14}/></button>}</td></tr>)}
         </Table>{!entries.length&&!draft&&<p className="task-empty">No time logged yet. Start a timer or add a row with +.</p>}{!entries.length&&!item.archived&&<button className="secondary" aria-label="Add timesheet row" title="Add timesheet" disabled={busy||!!draft} onClick={()=>startNew()}><Plus size={14}/></button>}</>)}
       </section>
-      <section className="task-description"><h3>Notes</h3>{editNotes?<form onSubmit={event=>{event.preventDefault();const body=itemBody({comment:notes.trim()});void run(async()=>{await api(`/resources/items/${item.id}`,{method:'PUT',body:JSON.stringify(body)});setEditNotes(false);},'Notes saved.');}}><textarea autoFocus rows={5} ref={el=>{if(el){el.style.height='auto';el.style.height=`${el.scrollHeight}px`;}}} onInput={e=>{e.currentTarget.style.height='auto';e.currentTarget.style.height=`${e.currentTarget.scrollHeight}px`;}} maxLength={20000} aria-label="Task notes" placeholder="Add notes for this task" value={notes} disabled={busy} onChange={e=>setNotes(e.target.value)}/><div className="resource-actions"><button type="button" className="secondary" disabled={busy} onClick={()=>{setNotes(item.comment||'');setEditNotes(false);}}>Cancel</button><button disabled={busy}>Save notes</button></div></form>:<p className="task-notes-text" title={item.archived?undefined:'Double-click to edit notes'} onDoubleClick={()=>{if(!item.archived){setNotes(item.comment||'');setEditNotes(true);}}}>{item.comment||'No notes yet. Double-click here to add notes.'}</p>}</section>
+      <section className="task-description"><h3>Notes</h3>{editNotes?<form onSubmit={event=>{event.preventDefault();const body=itemBody({comment:notes.trim()});void run(async()=>{await api(`/resources/items/${item.id}`,{method:'PUT',body:JSON.stringify(body)});setEditNotes(false);},'Notes saved.');}}><textarea autoFocus rows={5} ref={el=>{if(el){el.style.height='auto';el.style.height=`${el.scrollHeight}px`;}}} onInput={e=>{e.currentTarget.style.height='auto';e.currentTarget.style.height=`${e.currentTarget.scrollHeight}px`;}} maxLength={20000} aria-label="Task notes" placeholder="Add notes for this task" value={notes} disabled={busy} onChange={e=>setNotes(e.target.value)}/><div className="resource-actions"><button type="button" className="secondary" disabled={busy} onClick={insertTable}>Insert table</button><button type="button" className="secondary" disabled={busy} onClick={()=>{setNotes(item.comment||'');setEditNotes(false);}}>Cancel</button><button disabled={busy}>Save notes</button></div></form>:<p className="task-notes-text" title={item.archived?undefined:'Double-click to edit notes'} onDoubleClick={()=>{if(!item.archived){setNotes(item.comment||'');setEditNotes(true);}}}>{item.comment||'No notes yet. Double-click here to add notes.'}</p>}</section>
+      <section className="task-attachments"><h3><Paperclip size={15}/>Attachments</h3><div><label className="task-attach-label" title="Attach files to this task (PNG, JPG, WEBP, TXT, LOG)" aria-label="Attach files"><Paperclip size={15}/><input type="file" multiple style={{display:'none'}} accept=".png,.jpg,.jpeg,.webp,.txt,.log" disabled={busy} onChange={e=>{attach(e.target.files);e.target.value='';}}/></label>{attachments.length>0&&<button type="button" className="task-attach-count" aria-expanded={showAttachments} onClick={()=>setShowAttachments(!showAttachments)}>{attachments.length} file(s)</button>}{showAttachments&&<ul className="task-attachment-list">{attachments.map(f=><li key={f.id}><a href={`/api/attachments/${f.id}`} title={`Download ${f.filename}`}>{f.filename}</a><button type="button" aria-label={`Remove ${f.filename}`} onClick={()=>removeAttach(f)}>×</button></li>)}</ul>}</div></section>
     </main><aside className="task-details-sidebar"><section><h3><Info size={17}/>Task info</h3><dl>{[
       ['status','Status','text','select'],['start_date','Start date','date'],['end_date','End date','date'],['priority','Priority','text','select'],['activity','Activity','text','resource-activities'],['estimated_hours','Estimated time (h)','number'],['actual_hours','Actual time (h)','number'],['completion_percent','Completion %','number'],['impediment','Impediment','text','resource-flags'],['release','Release','text'],
     ].map(([key,label,type,list])=>list==='select'?selectField(key,label):field(key,label,type,list))}<div><dt>Timesheet total</dt><dd>{duration(logged)}</dd></div></dl></section><section className="task-relations"><h3>Parent task</h3>{parent&&<button type="button" className="link task-relation-link" onClick={()=>onOpen?.(parent.id)}>{parent.item_id} · {parent.task}</button>}<select aria-label="Parent task" disabled={busy||item.archived} value={item.parent_id??''} onChange={e=>setParent(e.target.value)}><option value="">{parent?'Remove parent':'No parent'}</option>{parentChoices.map(row=><option key={row.id} value={row.id}>{row.item_id} · {String(row.task).slice(0,60)}</option>)}</select>{children.length>0&&<><h3>Child tasks <span>{children.length}</span></h3><ul className="task-children">{children.map(row=><li key={row.id}><button type="button" className="link task-relation-link" onClick={()=>onOpen?.(row.id)}>{row.item_id} · {row.task}</button><small>{row.status}</small></li>)}</ul></>}</section><section><h3><Users size={17}/>Assignee</h3><div className="task-assignee"><span className="resource-avatar">{(item.tester||'?').slice(0,2).toUpperCase()}</span><select aria-label="Assignee" disabled={busy} value={item.tester||''} onChange={e=>{const tester=e.target.value;const body=itemBody({tester});void run(async()=>{await api(`/resources/items/${item.id}`,{method:'PUT',body:JSON.stringify(body)});},'');}}>{!item.tester&&<option value="">Unassigned</option>}{Array.from(new Set([...members,item.tester||''].filter(Boolean))).map(name=><option key={name} value={name}>{name}</option>)}</select></div></section><section><h3>Testing</h3><dl>{[['test_cases','Test cases','number'],['defects','Defects','number'],['unplanned_hours','Unplanned effort (h)','number']].map(([key,label,type])=>field(key,label,type))}</dl></section></aside></div>

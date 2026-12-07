@@ -792,6 +792,36 @@ def create_resource_router(db, user, elevated, obj, data, audit):
         s.commit()
         return data(item)
 
+    @router.post('/items/{item_id}/attachments')
+    async def upload_item_attachment(item_id:int, file:UploadFile=File(...), s:Session=Depends(db), u=Depends(manager)):
+        """Attach a file to a resource item (task)."""
+        from .main import store_attachment
+        item = obj(s,ResourceItem,item_id)
+        return await store_attachment(file, 0, s, u, resource_item_id=item_id)
+
+    @router.get('/items/{item_id}/attachments')
+    def item_attachments(item_id:int, s:Session=Depends(db), u=Depends(manager)):
+        from .models import Attachment
+        obj(s,ResourceItem,item_id)
+        return [data(x) for x in s.scalars(select(Attachment).where(Attachment.resource_item_id==item_id).order_by(Attachment.id)).all()]
+
+    @router.delete('/attachments/{attachment_id}')
+    def delete_item_attachment(attachment_id:int, s:Session=Depends(db), u=Depends(manager)):
+        """Delete an attachment from a resource item."""
+        from .models import Attachment
+        import os
+        from contextlib import suppress
+        x = obj(s,Attachment,attachment_id)
+        if x.resource_item_id is None:
+            raise HTTPException(400,'Can only delete attachments from resource items via this endpoint')
+        path = os.path.join(os.getenv('UPLOAD_DIR','uploads'),x.storage_key)
+        audit(s,u.id,'delete','attachment',attachment_id)
+        s.delete(x)
+        s.commit()
+        with suppress(OSError):
+            os.remove(path)
+        return {'ok':True}
+
     @router.post('/import')
     async def import_csv(sprint_id:int|None=None, file:UploadFile=File(...), s:Session=Depends(db), u=Depends(manager)):
         if not (file.filename or '').lower().endswith('.csv'):
