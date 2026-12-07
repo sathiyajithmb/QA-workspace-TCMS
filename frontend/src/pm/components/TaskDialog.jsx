@@ -84,9 +84,14 @@ export default function TaskDialog({ taskId, onClose }) {
     setEntries(task.entries.map((e) => (e.id === id ? { ...e, ...patch } : e)))
 
   const logStartAt = logDate && logStart ? new Date(`${logDate}T${logStart}:00`) : null
-  const logEndAt = logDate && logEnd ? new Date(`${logDate}T${logEnd}:00`) : null
+  let logEndAt = logDate && logEnd ? new Date(`${logDate}T${logEnd}:00`) : null
+  // An end time earlier than the start means the stretch ran past midnight (11 PM to 1 AM),
+  // so it ends the next day. The same time as the start is not a stretch at all.
+  const overnight = Boolean(logStartAt && logEndAt && logEndAt < logStartAt)
+  if (overnight) logEndAt = new Date(logEndAt.getTime() + 24 * 3600000)
   const logValid = Boolean(logStartAt && logEndAt && logEndAt > logStartAt)
   const logHours = logValid ? Math.round(((logEndAt - logStartAt) / 3600000) * 100) / 100 : 0
+  const localDay = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 
   const logTime = () => {
     if (!logValid) return
@@ -94,7 +99,8 @@ export default function TaskDialog({ taskId, onClose }) {
       ...task.entries,
       { ...blankEntry(), id: newId('en'), start: logStartAt.toISOString(), end: logEndAt.toISOString(), note: logNote.trim() }
     ])
-    // The next stretch usually starts where this one ended.
+    // The next stretch usually starts where this one ended, on the day it ended.
+    setLogDate(localDay(logEndAt))
     setLogStart(logEnd)
     setLogEnd('')
     setLogNote('')
@@ -194,10 +200,12 @@ export default function TaskDialog({ taskId, onClose }) {
                   Note
                   <input value={logNote} placeholder="what was done" onChange={(e) => setLogNote(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && logTime()} />
                 </label>
-                <button type="button" className="primary" disabled={!logValid} title={logEnd && !logValid ? 'End time must be after the start time' : undefined} onClick={logTime}>
+                <button type="button" className="primary" disabled={!logValid} title={logEnd && !logValid ? 'End time must differ from the start time' : undefined} onClick={logTime}>
                   + Log time
                 </button>
               </div>
+              {logEnd && !logValid && <p className="muted" role="alert">End time must differ from the start time.</p>}
+              {overnight && logValid && <p className="muted" role="status">Ends the next day ({localDay(logEndAt)}), so this is {logHours} h. Change the end time if that is not what you meant.</p>}
 
               {task.entries.length > 0 ? (
                 <table className="td-entries">

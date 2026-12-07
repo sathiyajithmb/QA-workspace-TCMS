@@ -705,25 +705,18 @@ export default function Planning({ trackerView = undefined, toolsRef, sharedSpri
                       />
                     </td>
                     <td>
-                      {task.entries.length ? (
-                        <span
-                          className="tracked"
-                          title={`${task.entries.length} time entr${task.entries.length === 1 ? 'y' : 'ies'} on the board — start and stop the clock there`}
-                        >
-                          {spentHours(task)}
-                          <small>⏱</small>
-                        </span>
-                      ) : (
-                        <input
-                          className="cell-input hours"
-                          type="number"
-                          min="0"
-                          step="0.5"
-                          value={task.spent || ''}
-                          placeholder="—"
-                          onChange={(e) => updateTask(person.id, task.id, { spent: hours(e.target.value) })}
-                        />
-                      )}
+                      {/* Read-only here: time is logged on the task's timesheet, never typed into the table. */}
+                      <span
+                        className={task.entries.length ? 'tracked' : 'muted'}
+                        title={
+                          task.entries.length
+                            ? `${task.entries.length} time entr${task.entries.length === 1 ? 'y' : 'ies'} on the board — start and stop the clock there`
+                            : "Spent time is read-only here. Log it from the task's timesheet."
+                        }
+                      >
+                        {spentHours(task) || '—'}
+                        {task.entries.length > 0 && <small>⏱</small>}
+                      </span>
                     </td>
                     <td className="left">
                       <span className={`pill result-${task.testResult.toLowerCase().replace(/\s+/g, '-')}`}>{task.testResult}</span>
