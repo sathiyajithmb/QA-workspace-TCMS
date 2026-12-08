@@ -39,23 +39,60 @@ class AutomationTestResults(Base):
     run_id = Column(Integer, ForeignKey('automation_runs.id'), primary_key=True)
     tests = Column(JSON, nullable=False, default=list)
 
+class AutomationModule(Base):
+    __tablename__ = 'automation_modules'
+    id = Column(Integer, primary_key=True)
+    name = Column(String(100), nullable=False, unique=True)
+    user_id = Column(Integer, ForeignKey('users.id'), nullable=False)
+    created_at = Column(DateTime(timezone=True), default=lambda: now())
+
+class AutomationPipeline(Base):
+    __tablename__ = 'automation_pipelines'
+    id = Column(Integer, primary_key=True)
+    name = Column(String(120), nullable=False)
+    script_path = Column(String(1024), nullable=False)
+    user_id = Column(Integer, ForeignKey('users.id'), nullable=False)
+    module_id = Column(Integer, ForeignKey('automation_modules.id'), nullable=False, index=True)
+    created_at = Column(DateTime(timezone=True), default=lambda: now())
+    __table_args__ = (UniqueConstraint('module_id', 'name', name='uq_automation_pipeline_module_name'),)
+
+class AutomationPipelineSchedule(Base):
+    __tablename__ = 'automation_pipeline_schedules'
+    id = Column(Integer, primary_key=True)
+    pipeline_id = Column(Integer, ForeignKey('automation_pipelines.id'), nullable=False)
+    user_id = Column(Integer, ForeignKey('users.id'), nullable=False)
+    name = Column(String(120), nullable=False)
+    frequency = Column(String(10), nullable=False)
+    timezone = Column(String(40), nullable=False)
+    start_at = Column(DateTime(timezone=True), nullable=False)
+    next_run_at = Column(DateTime(timezone=True), nullable=False, index=True)
+    enabled = Column(Boolean, nullable=False, default=True)
+    last_run_id = Column(Integer, ForeignKey('automation_runs.id'))
+    last_error = Column(Text)
+    created_at = Column(DateTime(timezone=True), default=lambda: now())
+
 class AutomationRun(Base):
     __tablename__ = 'automation_runs'
     id = Column(Integer, primary_key=True)
-    project_id = Column(Integer, ForeignKey('projects.id'), nullable=False)
-    cycle_id = Column(Integer, ForeignKey('cycles.id'), nullable=False)
+    project_id = Column(Integer, ForeignKey('projects.id'), nullable=True)
+    cycle_id = Column(Integer, ForeignKey('cycles.id'), nullable=True)
+    pipeline_id = Column(Integer, ForeignKey('automation_pipelines.id'), nullable=True)
     user_id = Column(Integer, ForeignKey('users.id'), nullable=False)
     workspace = Column(String(100), nullable=False)
     repository = Column(String(100), nullable=False)
     branch = Column(String(200), nullable=False)
     pipeline = Column(String(200), nullable=False)
     source = Column(String(20), nullable=False, default='bitbucket', server_default='bitbucket')
-    local_script = Column(String(120))
+    trigger_type = Column(String(20), nullable=False, default='manual', server_default='manual')
+    local_script = Column(String(1024))
     pipeline_uuid = Column(String(100))
     build_number = Column(Integer)
     state = Column(String(40), nullable=False, default='TRIGGERING')
     result = Column(String(40))
     error = Column(Text)
+    console_log = Column(Text)
+    started_at = Column(DateTime(timezone=True))
+    finished_at = Column(DateTime(timezone=True))
     callback_hash = Column(String(64), nullable=False)
     expires_at = Column(DateTime(timezone=True), nullable=False)
     import_id = Column(Integer, ForeignKey('import_logs.id'))

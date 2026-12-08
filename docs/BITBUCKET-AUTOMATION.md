@@ -2,9 +2,9 @@
 
 Flow: Automation → Run automation → Bitbucket custom pipeline → self-hosted runner PC → JUnit upload → Automation run history, Execution, and CSV Reports.
 
-## Run locally on the 88 PC (without Bitbucket)
+## Standalone IC automation
 
-The Automation header has **Schedule**, **Local**, and **History** buttons. Bitbucket remains available through **Run on Bitbucket**. Click **Local**, choose a report cycle and one of the `.sh` files advertised by the 88 PC runner, then click **Run locally**. The runner executes that script from a dedicated folder and uploads its JUnit and HTML reports to the selected cycle. The browser cannot provide an arbitrary shell command or path.
+Standalone automation is independent of projects, test plans and cycles. Click **Create automation** to add a module, then open the module to add submodules with their `.sh` file paths. Click **Run** on a submodule to execute it. The runner terminal streams output while it runs. JUnit results and the HTML report appear in the submodule's build history; they are not imported into cycle executions. **Schedules** supports once, daily and weekly runs for a saved automation; keep the local runner online at the scheduled time.
 
 On the 88 PC, configure the private runner token and approved script folder in `/opt/qa-manager/local-runner.env`:
 
@@ -24,7 +24,7 @@ systemctl --user daemon-reload
 systemctl --user enable --now qa-local-automation-runner.service
 ```
 
-Put one `.sh` file per selectable test run directly inside `tcms-scripts`. For example, `run-onboarding.sh` can contain:
+Put one `.sh` file per automation directly inside `tcms-scripts`. The runner advertises each file's full path to the Automation page. For example, `run-onboarding.sh` can contain:
 
 ```sh
 #!/usr/bin/env bash
@@ -40,7 +40,7 @@ Use `AUTOMATION_DIR` for the script's initial working directory and `LOCAL_RUN_S
 
 Keep `scripts/upload_junit.py` alongside `scripts/local_automation_runner.py` in the TCMS deployment. The runner uses the test project's `.venv/bin/python` when present, otherwise its own Python interpreter, to upload reports. Optionally set `LOCAL_PYTHON` to an absolute Python executable path in `local-runner.env`.
 
-Only project admins/leads can queue local runs. The runner executes the fixed test suite as the `docpanel` OS user. Keep access to this account and the local token restricted. This mode does not dispatch a Bitbucket pipeline.
+Only global Admins and QA/Test Leads can create or run standalone local automations. The runner executes the selected script as the `docpanel` OS user. Keep access to this account and the local token restricted. This mode does not dispatch a Bitbucket pipeline.
 
 ## Backend setup
 

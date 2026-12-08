@@ -63,10 +63,38 @@ def available_scripts():
     return scripts
 
 
-def _run(command, cwd, env, timeout):
-    process = subprocess.Popen(command, cwd=cwd, env=env, start_new_session=True)
+def available_script_paths():
+    return [str((SCRIPT_DIR / name).resolve()) for name in available_scripts()]
+
+
+def _run(command, cwd, env, timeout, on_output=None):
+    process = subprocess.Popen(
+        command, cwd=cwd, env=env, start_new_session=True,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf-8', errors='replace', bufsize=1,
+    )
+
+    def stream_output():
+        pending = ''
+        last_flush = time.monotonic()
+        for line in process.stdout:
+            print(line, end='', flush=True)
+            pending += line
+            while len(pending) >= 3000:
+                if on_output:
+                    on_output(pending[:3000])
+                pending = pending[3000:]
+            if pending and time.monotonic() - last_flush >= 0.5:
+                if on_output:
+                    on_output(pending)
+                pending = ''
+                last_flush = time.monotonic()
+        if pending and on_output:
+            on_output(pending)
+
+    output_thread = threading.Thread(target=stream_output, daemon=True)
+    output_thread.start()
     try:
-        return process.wait(timeout=timeout)
+        result = process.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
         os.killpg(process.pid, signal.SIGTERM)
         try:
@@ -74,16 +102,30 @@ def _run(command, cwd, env, timeout):
         except subprocess.TimeoutExpired:
             os.killpg(process.pid, signal.SIGKILL)
             process.wait()
+        output_thread.join()
         raise RunnerError('Automation exceeded the four-hour run limit') from None
+    output_thread.join()
+    return result
 
 
 def execute_run(run, token):
     run_id = run['run_id']
-    script_name = run.get('script')
-    if script_name not in available_scripts():
+    script_ref = run.get('script')
+    script_names = available_scripts()
+    if script_ref in script_names:
+        script_name = script_ref
+        script_path = SCRIPT_DIR / script_name
+    else:
+        requested_path = Path(script_ref or '')
+        if not requested_path.is_absolute():
+            requested_path = SCRIPT_DIR / requested_path
+        if requested_path.is_symlink():
+            raise RunnerError('The selected .sh script must not be a symlink')
+        script_path = requested_path.resolve()
+        script_name = script_path.name
+    if script_name not in script_names:
         raise RunnerError('The selected .sh script is no longer available on the 88 PC')
-    script_path = SCRIPT_DIR / script_name
-    if script_path.resolve().parent != SCRIPT_DIR or script_path.is_symlink():
+    if script_path.resolve().parent != SCRIPT_DIR or script_path.is_symlink() or not script_path.is_file():
         raise RunnerError('The selected .sh script must be a regular file in the configured script directory')
     venv_python = AUTOMATION_DIR / '.venv/bin/python'
     python = Path(os.getenv('LOCAL_PYTHON', str(venv_python if venv_python.is_file() else sys.executable)))
@@ -108,9 +150,20 @@ def execute_run(run, token):
         'QA_JUNIT_XML': str(xml_path),
         'QA_HTML_REPORT': str(html_path),
     })
+    log_upload_failed = False
+
+    def send_console(chunk):
+        nonlocal log_upload_failed
+        try:
+            api_request(f'local/runs/{run_id}/logs', token, {'text': chunk})
+        except RunnerError:
+            if not log_upload_failed:
+                print('Could not stream runner output to the Automation page', flush=True)
+                log_upload_failed = True
+
     test_status = _run(
         ['/bin/bash', str(script_path), f'--html={html_path}', '--self-contained-html', f'--junitxml={xml_path}'],
-        AUTOMATION_DIR, env, RUN_TIMEOUT_SECONDS)
+        AUTOMATION_DIR, env, RUN_TIMEOUT_SECONDS, send_console)
     uploaded = False
     upload_error = None
     if xml_path.is_file():
@@ -122,7 +175,7 @@ def execute_run(run, token):
         upload_command = [str(python), str(upload), str(xml_path)]
         if html_path.is_file():
             upload_command.extend(['--html', str(html_path)])
-        uploaded = _run(upload_command, AUTOMATION_DIR, upload_env, 120) == 0
+        uploaded = _run(upload_command, AUTOMATION_DIR, upload_env, 120, send_console) == 0
         if not uploaded:
             upload_error = 'JUnit/HTML report upload failed; check the local runner log'
     else:
@@ -145,7 +198,7 @@ def run_forever():
     def heartbeat():
         while not stop.is_set():
             try:
-                api_request('local/heartbeat', token, {'scripts': available_scripts()})
+                api_request('local/heartbeat', token, {'scripts': available_script_paths()})
             except RunnerError as exc:
                 print(exc, flush=True)
             stop.wait(10)

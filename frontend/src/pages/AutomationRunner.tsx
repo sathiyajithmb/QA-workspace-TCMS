@@ -1,174 +1,209 @@
-import {useEffect, useState, useCallback, useRef} from 'react';
-import {createPortal} from 'react-dom';
-import {History as HistoryIcon, CalendarClock, Monitor} from 'lucide-react';
-import AutomationSchedules from './AutomationSchedules';
-import {Panel, Table, Field, SelectField} from '../components/ui';
+import {useCallback, useEffect, useRef, useState} from 'react';
+import {CalendarClock, ChevronRight, Folder, Play, Plus} from 'lucide-react';
+import {Panel, Table} from '../components/ui';
 import HtmlReportViewer from '../components/HtmlReportViewer';
-import AutomationHistoryMatrix, {type HistoryRun} from '../components/AutomationHistoryMatrix';
+import AutomationSchedules from './AutomationSchedules';
 
 type Row = Record<string, any>;
 type Api = (path:string, options?:RequestInit)=>Promise<any>;
+type Section = 'Automations'|'Create automation'|'Schedules';
+
+function moduleAndSubmodule(pipeline:Row) {
+  const module=String(pipeline.module_name||'');
+  const separator=pipeline.name.indexOf(' - ');
+  if(separator>0)return {module:pipeline.name.slice(0,separator).trim(),submodule:pipeline.name.slice(separator+3).trim()};
+  if(module){const legacyName=pipeline.name===module;const filename=String(pipeline.script_path||'').split('/').pop()?.replace(/\.sh$/i,'').replace(/^run[_-]?/i,'').replace(/[_-]+/g,' ').replace(/\b\w/g,char=>char.toUpperCase());return {module,submodule:legacyName?filename||pipeline.name:pipeline.name};}
+  const filename=String(pipeline.script_path||'').split('/').pop()?.replace(/\.sh$/i,'').replace(/^run[_-]?/i,'').replace(/[_-]+/g,' ').replace(/\b\w/g,char=>char.toUpperCase());
+  return {module:'Ic_automation',submodule:filename||pipeline.name};
+}
+
 function runOutcome(run:Row) {
   if(run.result==='SUCCESSFUL')return {label:'Passed',tone:'passed'};
   if(run.result==='FAILED'||run.result==='ERROR')return {label:'Failed',tone:'failed'};
-  if(run.result==='STOPPED')return {label:'Stopped',tone:'neutral'};
   if(run.state==='IN_PROGRESS')return {label:'Running',tone:'running'};
-  if(run.state==='PENDING'||run.state==='TRIGGERING')return {label:'Pending',tone:'neutral'};
-  return {label:run.state==='DISPATCH_UNCONFIRMED'?'Not confirmed':'Unknown',tone:'neutral'};
+  if(run.state==='PENDING'||run.state==='TRIGGERING')return {label:'Queued',tone:'neutral'};
+  return {label:'Finished',tone:'neutral'};
 }
-function runTime(value:string) {
-  if(!value)return '—';
+
+function dateValue(value:string) {
+  if(!value)return null;
   const date=new Date(/[zZ]$|[+-]\d{2}:\d{2}$/.test(value)?value:value+'Z');
-  return Number.isNaN(date.getTime())?value:date.toLocaleString();
+  return Number.isNaN(date.getTime())?null:date;
 }
-export default function AutomationRunner({projectId, cycleId, cycles, canLead, api, onReport, headerActions}: {
-  projectId:number; cycleId:number; cycles:Row[]; canLead:boolean; api:Api; onReport:()=>void; headerActions:HTMLElement|null;
-}) {
-  const [config,setConfig]=useState({workspace:'',repository:'',branch:'main',pipeline:'qa-automation'});
-  const [ready,setReady]=useState<Row>({});
-  const [localRunner,setLocalRunner]=useState<{configured:boolean;online:boolean;scripts:string[]}>({configured:false,online:false,scripts:[]});
-  const [runs,setRuns]=useState<(Row & HistoryRun)[]>([]);
-  const [selectedCycle,setSelectedCycle]=useState(cycleId);
-  const [selectedScript,setSelectedScript]=useState('');
+
+function runTime(value:string) {
+  const date=dateValue(value);
+  return date?date.toLocaleString():'—';
+}
+
+function relativeTime(value:string) {
+  const date=dateValue(value);
+  if(!date)return '—';
+  const seconds=Math.max(0,Math.floor((Date.now()-date.getTime())/1000));
+  if(seconds<60)return 'just now';
+  const minutes=Math.floor(seconds/60);if(minutes<60)return `${minutes}m ago`;
+  const hours=Math.floor(minutes/60);if(hours<24)return `${hours}h ago`;
+  return `${Math.floor(hours/24)}d ago`;
+}
+
+function runDuration(run:Row) {
+  const start=dateValue(run.started_at);
+  if(!start)return run.state==='PENDING'?'—':'0s';
+  const end=dateValue(run.finished_at)??new Date();
+  const seconds=Math.max(0,Math.floor((end.getTime()-start.getTime())/1000));
+  if(seconds<60)return `${seconds}s`;
+  const minutes=Math.floor(seconds/60);
+  return `${minutes}m ${seconds%60}s`;
+}
+
+export default function AutomationRunner({canManage,api}: {canManage:boolean;api:Api}) {
+  const [section,setSection]=useState<Section>('Automations');
+  const [selectedModuleId,setSelectedModuleId]=useState<number|null>(null);
+  const [selectedPipelineId,setSelectedPipelineId]=useState<number|null>(null);
+  const [modules,setModules]=useState<Row[]>([]);
+  const [pipelines,setPipelines]=useState<Row[]>([]);
+  const [runs,setRuns]=useState<Row[]>([]);
+  const [activeRunCount,setActiveRunCount]=useState(0);
+  const [runner,setRunner]=useState<{configured:boolean;online:boolean;scripts:string[]}>({configured:false,online:false,scripts:[]});
+  const [moduleName,setModuleName]=useState('');
+  const [name,setName]=useState('');
+  const [scriptPath,setScriptPath]=useState('');
   const [busy,setBusy]=useState(false);
+  const [runningId,setRunningId]=useState<number|null>(null);
   const [error,setError]=useState('');
   const [message,setMessage]=useState('');
   const [viewReport,setViewReport]=useState<Row|null>(null);
-  const [showHistory,setShowHistory]=useState(false);
-  const [showSchedules,setShowSchedules]=useState(false);
-  const [showLocal,setShowLocal]=useState(false);
-  const localDialog=useRef<HTMLDialogElement>(null);
-  useEffect(()=>{
-    if(showLocal&&!localDialog.current?.open)localDialog.current?.showModal();
-    if(!showLocal&&localDialog.current?.open)localDialog.current.close();
-  },[showLocal]);
-  const [historyLoading,setHistoryLoading]=useState(false);
-  const [historyError,setHistoryError]=useState('');
-  const historyDialog=useRef<HTMLDialogElement>(null);
-  const recentRuns=runs.slice(0,10);
-  const localRunActive=runs.some(run=>run.source==='local'&&['PENDING','IN_PROGRESS'].includes(run.state));
-  useEffect(()=>{
-    const dialog=historyDialog.current;
-    if(showHistory&&!dialog?.open)dialog?.showModal();
-    if(!showHistory&&dialog?.open)dialog.close();
-  },[showHistory]);
-  const reportPanel=useRef<HTMLDivElement>(null);
-  useEffect(()=>{
-    if(viewReport)reportPanel.current?.scrollIntoView({behavior:'instant',block:'start'});
-  },[viewReport]);
+  const [reportRunId,setReportRunId]=useState<number|null>(null);
+  const [consoleRunId,setConsoleRunId]=useState<number|null>(null);
+  const [consoleText,setConsoleText]=useState('');
+  const [consoleTruncated,setConsoleTruncated]=useState(false);
+  const terminal=useRef<HTMLPreElement>(null);
   const seenReports=useRef(new Set<number>());
+  const firstLoad=useRef(true);
+
   const load=useCallback(async()=>{
-    const rows=await api(`/automation/runs?project_id=${projectId}`);
-    const newReport=rows.some((run:Row)=>{
-      if(!run.import_id||seenReports.current.has(run.id))return false;
-      seenReports.current.add(run.id);
-      return true;
-    });
-    setRuns(rows);
-    if(newReport)onReport();
-  },[api,onReport,projectId]);
-  useEffect(()=>{let cancelled=false;
-    void api(`/automation/bitbucket?project_id=${projectId}`).then(result=>{
-      if(cancelled)return;
-      setReady(result);if(result.config)setConfig(result.config);
-    }).catch(e=>{if(!cancelled)setError(String(e));});
-    void load().catch(e=>{if(!cancelled)setError(String(e));});
-    return ()=>{cancelled=true;};
-  },[api,projectId,load]);
-  useEffect(()=>{let cancelled=false;
-    const refresh=()=>void api(`/automation/local/status?project_id=${projectId}`)
-      .then(result=>{if(!cancelled){
-        setLocalRunner(result);
-        setSelectedScript(current=>result.scripts.includes(current)?current:'');
-      }})
-      .catch(e=>{if(!cancelled)setError(String(e));});
+    const [moduleRows,pipelineRows,runRows,count]=await Promise.all([
+      api('/automation/modules'),
+      api('/automation/pipelines'),
+      api('/automation/runs?offset=0&limit=100'),
+      api('/automation/runs/count'),
+    ]);
+    setModules(moduleRows);
+    setPipelines(pipelineRows);
+    setRuns(runRows);
+    setActiveRunCount(count.active);
+    if(firstLoad.current){
+      runRows.forEach((run:Row)=>{if(run.html_report_url)seenReports.current.add(run.id);});
+      firstLoad.current=false;
+    }else{
+      const fresh=runRows.find((run:Row)=>run.html_report_url&&!seenReports.current.has(run.id));
+      if(fresh){seenReports.current.add(fresh.id);setViewReport(fresh);setReportRunId(fresh.id);}
+    }
+  },[api]);
+
+  useEffect(()=>{
+    if(!canManage)return;
+    let cancelled=false;
+    const refresh=()=>{
+      void api('/automation/local/status').then(result=>{if(!cancelled)setRunner(result);})
+        .catch(reason=>{if(!cancelled)setError(reason instanceof Error?reason.message:String(reason));});
+      void load().catch(reason=>{if(!cancelled)setError(reason instanceof Error?reason.message:String(reason));});
+    };
     refresh();
-    const interval=window.setInterval(refresh,10000);
+    const interval=window.setInterval(refresh,5000);
     return ()=>{cancelled=true;window.clearInterval(interval);};
-  },[api,projectId]);
-  useEffect(()=>setSelectedCycle(cycleId),[cycleId]);
-  useEffect(()=>{let cancelled=false;
-    const interval=window.setInterval(()=>{
-      void load().catch(e=>{if(!cancelled)setError(String(e));});
-    },10000);
-    return ()=>{cancelled=true;window.clearInterval(interval);};
-  },[load]);
+  },[api,canManage,load]);
+
+  const selectedConsoleRun=runs.find(run=>run.id===consoleRunId);
+  const consoleActive=!!selectedConsoleRun&&['PENDING','IN_PROGRESS'].includes(selectedConsoleRun.state);
+  const selectedModule=modules.find(module=>module.id===selectedModuleId)||null;
+  const modulePipelines=pipelines.filter(pipeline=>pipeline.module_id===selectedModuleId);
+  useEffect(()=>{
+    if(!consoleRunId)return;
+    let cancelled=false;
+    let offset=0;
+    setConsoleText('');setConsoleTruncated(false);
+    const refresh=async()=>{
+      try{
+        const result=await api(`/automation/runs/${consoleRunId}/logs?offset=${offset}`);
+        if(cancelled)return;
+        if(result.text)setConsoleText(current=>current+result.text);
+        if(result.truncated)setConsoleTruncated(true);
+        offset=result.next_offset;
+      }catch(reason){if(!cancelled)setError(reason instanceof Error?reason.message:String(reason));}
+    };
+    void refresh();
+    const interval=consoleActive?window.setInterval(()=>void refresh(),1000):undefined;
+    return ()=>{cancelled=true;if(interval)window.clearInterval(interval);};
+  },[api,consoleRunId,consoleActive]);
+  useEffect(()=>{if(terminal.current)terminal.current.scrollTop=terminal.current.scrollHeight;},[consoleText]);
+
   const task=async(action:()=>Promise<void>)=>{
     setBusy(true);setError('');setMessage('');
-    try{await action();}catch(e){setError(e instanceof Error?e.message:String(e));}finally{setBusy(false);}
+    try{await action();}catch(reason){setError(reason instanceof Error?reason.message:String(reason));}
+    finally{setBusy(false);setRunningId(null);}
   };
-  const openHistory=async()=>{
-    setShowHistory(true);setHistoryLoading(true);setHistoryError('');
-    try{await load();}catch(reason){setHistoryError(reason instanceof Error?reason.message:String(reason));}
-    finally{setHistoryLoading(false);}
-  };
-  return <>
-    {headerActions&&canLead&&createPortal(<button className="automation-history-button" aria-label="Schedule" aria-haspopup="dialog" onClick={()=>setShowSchedules(true)}><CalendarClock size={16}/><span>Schedule</span></button>,headerActions)}
-    {headerActions&&canLead&&createPortal(<button className="automation-history-button" aria-label="Local" aria-haspopup="dialog" onClick={()=>{setError('');setMessage('');setShowLocal(true);}}><Monitor size={16}/><span>Local</span></button>,headerActions)}
-    {headerActions&&createPortal(<button className="automation-history-button" aria-label="History" title="View the last 10 automation runs" aria-haspopup="dialog" onClick={()=>void openHistory()}><HistoryIcon size={16}/><span>History</span><span className="automation-history-count">{recentRuns.length}</span></button>,headerActions)}
-    {canLead&&<AutomationSchedules open={showSchedules} onClose={()=>setShowSchedules(false)} projectId={projectId} cycleId={cycleId} cycles={cycles} api={api}/>}
-    <Panel title="Run automation">
-      <p>Run a Bitbucket pipeline and receive JUnit results and an HTML report for the selected cycle. Use Local above to run a script directly on the runner PC.</p>
-      <SelectField label="Report cycle" value={selectedCycle} onChange={v=>setSelectedCycle(Number(v))} items={cycles.map(c=>({value:c.id,label:c.name}))}/>
-      {canLead&&<div className="automation-run-options">
-      <button disabled={busy||!selectedCycle||!ready.config||!ready.credentials_configured||!ready.callback_configured} onClick={()=>void task(async()=>{
-        const run=await api('/automation/runs',{method:'POST',body:JSON.stringify({cycle_id:selectedCycle})});
-        await load();if(run.error)setError(run.error);else setMessage(`Run #${run.id} started. Results will appear after the runner uploads its report.`);
-      })}>Run on Bitbucket</button>
-      </div>}
-      {canLead&&<details className="automation-bitbucket-settings">
-        <summary>Bitbucket settings</summary>
-        {!ready.credentials_configured&&<p className="warning">Bitbucket needs BITBUCKET_API_TOKEN on the backend. For an Atlassian API token, also set BITBUCKET_EMAIL. This does not affect Local Run.</p>}
-        {!ready.callback_configured&&<p className="warning">Set QA_PUBLIC_URL to this app’s URL reachable from the Bitbucket runner. This does not affect Local Run.</p>}
-        <div className="grid">{(['workspace','repository','branch','pipeline'] as const).map(name=><Field key={name} name={name} label={{workspace:'Bitbucket workspace',repository:'Repository slug',branch:'Branch',pipeline:'Custom pipeline name'}[name]} value={config[name]} onChange={value=>setConfig(prev=>({...prev,[name]:value}))}/>)}</div>
-        <button disabled={busy} onClick={()=>void task(async()=>{
-          await api(`/automation/bitbucket?project_id=${projectId}`,{method:'PUT',body:JSON.stringify(config)});
-          setReady(await api(`/automation/bitbucket?project_id=${projectId}`));setMessage('Bitbucket settings saved.');
-        })}>Save Bitbucket settings</button>
-      </details>}
-      {!showLocal&&error&&<p role="alert" className="warning">{error}</p>}{!showLocal&&message&&<p role="status">{message}</p>}
-    </Panel>
-    {canLead&&<dialog ref={localDialog} className="automation-history-dialog automation-local-dialog" aria-labelledby="automation-local-title" onCancel={event=>{if(busy)event.preventDefault();else setShowLocal(false);}}>
-      <div className="automation-history-header"><h2 id="automation-local-title">Run local automation</h2><button className="secondary" disabled={busy} onClick={()=>setShowLocal(false)}>Close</button></div>
-      <p>Run a .sh script directly on the runner PC. Put the project path, environment setup and test command in that script.</p>
-      <SelectField label="Report cycle" value={selectedCycle} onChange={v=>setSelectedCycle(Number(v))} items={cycles.map(c=>({value:c.id,label:c.name}))}/>
-      {!localRunner.configured?<p className="warning">Local runner is not configured on the 88 PC.</p>:
-        <p role="status">{localRunner.online?'Local runner on 88 PC is online.':'Local runner on 88 PC is offline.'}</p>}
-      {localRunner.online&&<SelectField label="Local .sh script" value={selectedScript} onChange={setSelectedScript} items={localRunner.scripts.map(script=>({value:script,label:script}))}/>}
-      {localRunner.online&&localRunner.scripts.length===0&&<p role="status">No .sh scripts found in the 88 PC local-run scripts folder.</p>}
-      {localRunActive&&<p role="status">A local automation run is queued or running. Wait for it to finish before starting another.</p>}
-      <p className="resource-hint">Scripts appear here from the runner’s configured scripts folder. Forward "$@" to pytest, or write reports to QA_JUNIT_XML and QA_HTML_REPORT. Results appear in the same run history as Bitbucket.</p>
-      {error&&<p role="alert" className="warning">{error}</p>}{message&&<p role="status">{message}</p>}
-      <button disabled={busy||!selectedCycle||!selectedScript||!localRunner.online||localRunActive} onClick={()=>void task(async()=>{
-        const run=await api('/automation/runs/local',{method:'POST',body:JSON.stringify({cycle_id:selectedCycle,script:selectedScript})});
-        await load();setMessage(`Local run #${run.id} (${selectedScript}) queued on the 88 PC.`);
-      })}>Run locally</button>
-    </dialog>}
-    <Panel title="Run reports">
-      <p>Last 10 runs for this project, newest first.</p>
-          <Table headers={['Run','Started','Cycle','Source / script','Result','Report',...(canLead?['Actions']:[])]}>
-            {recentRuns.map(run=>{const outcome=runOutcome(run);return <tr key={run.id}>
-              <td>#{run.id}</td><td>{runTime(run.created_at)}</td><td>{cycles.find(c=>c.id===run.cycle_id)?.name??run.cycle_id}</td>                            <td>{run.source==='local'?<>Local (88 PC)<br/>{run.local_script}</>:<>{run.branch}<br/>{run.pipeline}</>}</td>
-              <td><span className={`automation-run-status ${outcome.tone}`}>{outcome.label}</span></td>
-              <td>{run.html_report_url?<button onClick={()=>setViewReport({...run})}>View HTML report</button>:run.report?'Results received':'No report received'}</td>
-              {canLead&&<td>{run.source!=='local'&&<button disabled={busy} onClick={()=>void task(async()=>{await api(`/automation/runs/${run.id}/refresh`,{method:'POST'});await load();})}>Refresh status</button>}</td>}
-            </tr>;})}
-          </Table>
-      {recentRuns.length===0&&<p>No automation runs yet.</p>}
-    </Panel>
-    <dialog ref={historyDialog} className="automation-history-dialog automation-history-expanded" aria-labelledby="automation-history-title" onCancel={()=>setShowHistory(false)}>
-      <div className="automation-history-header"><h2 id="automation-history-title">Automation history</h2><button className="secondary" onClick={()=>setShowHistory(false)}>Close history</button></div>
-      {historyLoading?<p role="status">Loading history…</p>:historyError?<div role="alert"><p>{historyError}</p><button onClick={()=>void openHistory()}>Retry history</button></div>:<>
-        {recentRuns.length>0&&<>
-          <AutomationHistoryMatrix runs={recentRuns}/>
 
-        </>}
-        {recentRuns.length===0&&<p>No automation runs yet.</p>}
-      </>}
-    </dialog>
-    {viewReport&&<div ref={reportPanel} style={{scrollMarginTop:120}}><Panel title={`HTML report — Run #${viewReport.id}`}>
-      <button className="secondary" onClick={()=>setViewReport(null)}>Close report</button>
-      <HtmlReportViewer key={viewReport.id} runId={viewReport.id} url={viewReport.html_report_url}/>
-    </Panel></div>}
-  </>;
+  if(!canManage)return <Panel title="Automation">Standalone automation is available to Admins and QA/Test Leads.</Panel>;
+
+  const runPipeline=async(pipeline:Row)=>task(async()=>{
+    setRunningId(pipeline.id);
+    const run=await api(`/automation/pipelines/${pipeline.id}/run`,{method:'POST'});
+    setConsoleRunId(run.id);setConsoleText('');setSection('Automations');setSelectedModuleId(pipeline.module_id);setSelectedPipelineId(pipeline.id);
+    await load();
+  });
+
+  return <div className="automation-workspace">
+    <div className="automation-workspace-header">
+      <div><span className="automation-workspace-kicker">WORKSPACE</span><h2>{section==='Automations'?(selectedPipelineId?'Builds':selectedModule?.name||'Modules'):section}</h2></div>
+      <div className="automation-workspace-actions">
+        <span className={`automation-runner-chip ${runner.online?'online':'offline'}`}><i/>{runner.online?'Runner online':'Runner offline'}</span>
+        {!selectedModule&&<button onClick={()=>{setModuleName('');setName('');setScriptPath('');setSection('Create automation');}}><Plus size={16}/>Create automation</button>}
+      </div>
+    </div>
+    <nav className="automation-subnav" aria-label="Automation sections">
+      <button className={section==='Automations'?'active':''} onClick={()=>setSection('Automations')}>Modules</button>
+      <button className={section==='Schedules'?'active':''} onClick={()=>setSection('Schedules')}><CalendarClock size={15}/>Schedules</button>
+    </nav>
+
+    {error&&<p role="alert" className="warning automation-flash">{error}</p>}
+    {message&&<p role="status" className="automation-flash">{message}</p>}
+
+    {section==='Create automation'&&<Panel title={selectedModule?'Create submodule':'Create automation'}>
+      <div className="automation-pipeline-form">
+        {!selectedModule&&<label>Module name<input value={moduleName} onChange={event=>setModuleName(event.target.value)} placeholder="e.g. Radiologist workflow" maxLength={100}/></label>}
+        {selectedModule&&<label>Module<input value={selectedModule.name} readOnly/></label>}
+        {selectedModule&&<label>Submodule name<input value={name} onChange={event=>setName(event.target.value)} placeholder="e.g. Worklist validation" maxLength={100}/></label>}
+        {selectedModule&&<label>Code `.sh` file path<input list="automation-script-paths" value={scriptPath} onChange={event=>setScriptPath(event.target.value)} placeholder="/absolute/path/to/automation.sh" maxLength={1024}/></label>}
+        {selectedModule&&<datalist id="automation-script-paths">{runner.scripts.map(path=><option key={path} value={path}/>)}</datalist>}
+        {!selectedModule&&<button disabled={busy||!moduleName.trim()} onClick={()=>void task(async()=>{
+          const created=await api('/automation/modules',{method:'POST',body:JSON.stringify({name:moduleName.trim()})});
+          await load();setSelectedModuleId(created.id);setSelectedPipelineId(null);setModuleName('');setSection('Automations');setMessage('Module created. Add submodules inside it.');
+        })}>{busy?'Creating…':'Create automation'}</button>}
+        {selectedModule&&<button disabled={busy||!name.trim()||!scriptPath.trim().startsWith('/')||!scriptPath.trim().toLowerCase().endsWith('.sh')} onClick={()=>void task(async()=>{
+          await api('/automation/pipelines',{method:'POST',body:JSON.stringify({name:name.trim(),module_id:selectedModule.id,script_path:scriptPath.trim()})});
+          setName('');setScriptPath('');await load();setSection('Automations');setMessage('Submodule created. Open it to run a build.');
+        })}>{busy?'Creating…':'Create submodule'}</button>}
+      </div>
+      {selectedModule&&!runner.configured&&<p className="warning">Local runner is not configured.</p>}
+    </Panel>}
+
+    {section==='Schedules'&&<AutomationSchedules open onClose={()=>setSection('Automations')} pipelines={pipelines} api={api}/>}
+
+    {section==='Automations'&&<>
+      <div className="automation-breadcrumb"><button onClick={()=>{setSelectedModuleId(null);setSelectedPipelineId(null);}}>Modules</button>{selectedModule&&<><ChevronRight size={14}/><button onClick={()=>setSelectedPipelineId(null)}>{selectedModule.name}</button></>}{selectedPipelineId&&<><ChevronRight size={14}/><span>{pipelines.find(item=>item.id===selectedPipelineId)?moduleAndSubmodule(pipelines.find(item=>item.id===selectedPipelineId)!).submodule:''}</span></>}</div>
+      {!selectedModule&&<section className="automation-pipelines-section automation-browser">
+        {!modules.length?<div className="automation-empty-state">No automations yet. Create one to get started.</div>:<div className="automation-module-cards">{modules.map(module=>{const ids=pipelines.filter(pipeline=>pipeline.module_id===module.id).map(pipeline=>pipeline.id);const latest=runs.find(run=>ids.includes(run.pipeline_id));return <button className="automation-module-card" key={module.id} onClick={()=>setSelectedModuleId(module.id)}><span className="automation-module-icon"><Folder size={22}/></span><span className="automation-module-info"><strong>{module.name}</strong><small>{module.submodule_count} submodule{module.submodule_count===1?'':'s'} · {latest?relativeTime(latest.started_at||latest.created_at):'No builds yet'}</small></span><ChevronRight size={18}/></button>})}</div>}
+      </section>}
+      {selectedModule&&!selectedPipelineId&&<section className="automation-pipelines-section automation-browser"><div className="automation-browser-heading"><div><h3>Submodules</h3></div><button onClick={()=>{setName('');setScriptPath('');setSection('Create automation');}}><Plus size={15}/>Create submodule</button></div>
+        {!modulePipelines.length?<div className="automation-empty-state">No submodules yet. Add one to get started.</div>:<Table headers={['Submodule','Script','Last run','Status']}>{modulePipelines.map(pipeline=>{const submodule=moduleAndSubmodule(pipeline).submodule;const latest=runs.find(run=>run.pipeline_id===pipeline.id);const outcome=latest?runOutcome(latest):null;return <tr className="automation-browser-row" key={pipeline.id} onClick={()=>setSelectedPipelineId(pipeline.id)}><td><span className="automation-repo-name"><Folder size={18}/><strong>{submodule}</strong><ChevronRight size={15}/></span></td><td className="automation-script-path">{pipeline.script_path}</td><td>{latest?relativeTime(latest.started_at||latest.created_at):'—'}</td><td>{outcome?<span className={`automation-run-status ${outcome.tone}`}>{outcome.label}</span>:<span className="automation-build-none">No builds</span>}</td></tr>})}</Table>}
+      </section>}
+      {selectedModule&&selectedPipelineId&&(()=>{const selected=pipelines.find(item=>item.id===selectedPipelineId);if(!selected)return null;const submodule=moduleAndSubmodule(selected).submodule;const matchingRuns=runs.filter(run=>run.pipeline_id===selected.id);return <section className="automation-pipelines-section automation-browser"><div className="automation-browser-heading"><div><p className="automation-workspace-kicker">SUBMODULE</p><h3>{submodule}</h3><p className="automation-script-path">{selected.script_path}</p></div><button disabled={busy||!runner.online||activeRunCount>0} onClick={()=>void runPipeline(selected)}><Play size={15}/>{busy&&runningId===selected.id?'Starting…':'Run'}</button></div>
+        {!runner.online&&<p className="warning">Local runner is offline.</p>}
+        {matchingRuns.length===0?<div className="automation-empty-state">No builds yet. Select Run to start this submodule.</div>:<><h4 className="automation-builds-heading">Build history</h4><Table headers={['Build','Status','Started','Duration','Actions']}>{matchingRuns.map(run=>{const outcome=runOutcome(run);const started=run.started_at||run.created_at;return <tr key={run.id}><td><strong>#{run.id}</strong><small className="automation-run-id">{run.trigger_type==='scheduled'?'Scheduled':'Manual'} · {run.user_name||'—'}</small></td><td><span className={`automation-run-status ${outcome.tone}`}>{outcome.label}</span>{run.error&&<details className="automation-run-error"><summary>Details</summary><p>{run.error}</p></details>}</td><td><time title={runTime(started)}>{relativeTime(started)}</time></td><td>{runDuration(run)}</td><td><div className="automation-run-actions"><button className="secondary" onClick={()=>setConsoleRunId(run.id)}>Terminal</button>{run.html_report_url&&<button onClick={()=>{setViewReport(run);setReportRunId(run.id);}}>Report</button>}</div></td></tr>})}</Table></>}
+        {selectedConsoleRun&&selectedConsoleRun.pipeline_id===selected.id&&<Panel title={`Build #${selectedConsoleRun.id} · ${submodule}`}><div className="automation-console-heading"><span className={`automation-run-status ${consoleActive?'running':runOutcome(selectedConsoleRun).tone}`}>{consoleActive?'In progress':runOutcome(selectedConsoleRun).label}</span></div><pre ref={terminal} className="automation-terminal" aria-live="polite">{consoleText||(consoleActive?'Waiting for runner output…':'No console output was recorded for this build.')}</pre>{consoleTruncated&&<p className="automation-history-note">Terminal output reached its 1,000,000 character storage limit.</p>}</Panel>}
+        {viewReport&&<Panel title={`Report — Build #${reportRunId}`}><button className="secondary" onClick={()=>{setViewReport(null);setReportRunId(null);}}>Close report</button><HtmlReportViewer key={viewReport.id} runId={viewReport.id} url={viewReport.html_report_url}/></Panel>}
+      </section>})()}
+    </>}
+  </div>;
 }
