@@ -43,6 +43,7 @@ import {
   touchTask
 } from '../lib/scrum'
 import { useScrum } from '../lib/scrumState'
+import { isHtml, toPlainText } from '../lib/richText'
 import AddTasks from '../components/AddTasks'
 import AddPerson from '../components/AddPerson'
 import PlanningSummaryDialog from '../components/PlanningSummaryDialog'
@@ -920,7 +921,9 @@ export default function Scrum() {
                           </select>
                           <input
                             className="cell-input task-notes"
-                            value={task.notes}
+                            value={toPlainText(task.notes)}
+                            readOnly={isHtml(task.notes)}
+                            title={isHtml(task.notes) ? 'Formatted description. Open the task to edit it.' : undefined}
                             placeholder="notes — blockers, links, next step"
                             onChange={(e) => updateTask(person.id, task.id, { notes: e.target.value })}
                           />

@@ -1,4 +1,5 @@
 import { blankPerson, blankTask, hours, newId, spentHours } from './scrum.js'
+import { toPlainText } from './richText.js'
 
 /**
  * The Overview's sprint tracker (sprints and their tasks from the CSV import or
@@ -179,7 +180,7 @@ export function reconcileTracker(people, sprints, trackerSprints, itemsBySprint)
       body.activity = body.activity || ''
       body.impediment = body.impediment || 'No'
       // what the tester wrote in the board task's notes travels with it
-      const writtenNotes = String(task.notes || '').split(/\r?\n/).filter((line) => !/^\s*Impediment:/.test(line)).join('\n').trim()
+      const writtenNotes = toPlainText(task.notes).split(/\r?\n/).filter((line) => !/^\s*Impediment:/.test(line)).join('\n').trim()
       body.comment = writtenNotes || body.comment || ''
       creates.push({ sprintId: trackerSprint.id, taskId: task.id, itemId, fields, body })
     }

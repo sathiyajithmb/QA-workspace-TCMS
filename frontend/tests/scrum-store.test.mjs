@@ -173,3 +173,16 @@ test('confirmLeave lets you go when nothing is unsaved, and asks when something 
   assert.equal(isLeaving(),true)
   setUnsavedGuard(null)
 })
+
+test('rich text helpers keep legacy plain text working', async () => {
+  const { toHtml, toPlainText, isHtml, isBlank } = await import('../src/pm/lib/richText.js')
+  assert.equal(isHtml('Fix <b> tags later'), false)
+  assert.equal(toPlainText('line one\nline two'), 'line one\nline two')
+  assert.equal(toHtml('a < b\n\nsecond'), '<p>a &lt; b</p><p>second</p>')
+  assert.equal(toHtml(''), '')
+  const html = '<p>Hello <strong>world</strong> &amp; co</p><ul><li>one</li><li>two</li></ul><table><tr><th>A</th><td>B</td></tr></table>'
+  assert.equal(isHtml(html), true)
+  assert.equal(toPlainText(html), 'Hello world & co\n• one\n• two\nA\tB')
+  assert.equal(isBlank('<p></p>'), true)
+  assert.equal(isBlank('<table><tr><td></td></tr></table>'), false)
+})
