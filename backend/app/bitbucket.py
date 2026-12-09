@@ -11,6 +11,7 @@ import os
 import re
 import secrets
 import time
+from threading import Lock
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -22,7 +23,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import Response
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -144,7 +145,13 @@ def callback_base():
 
 def create_bitbucket_router(db, user, accessible, require_project_role, obj, project_for_cycle, audit, import_junit_content, session_factory):
     local_runner_last_seen = 0.0
-    local_runner_scripts = []
+    local_runner_inventory: dict[str, float] = {}
+    inventory_lock = Lock()
+
+    def local_runner_scripts():
+        cutoff = time.monotonic() - LOCAL_RUNNER_ONLINE_SECONDS
+        with inventory_lock:
+            return [path for path, seen in local_runner_inventory.items() if seen > cutoff]
     runner_bearer = HTTPBearer(auto_error=False)
 
     def require_local_runner(credentials: HTTPAuthorizationCredentials | None = Depends(runner_bearer)):
@@ -322,14 +329,14 @@ def create_bitbucket_router(db, user, accessible, require_project_role, obj, pro
                     if not actor or not actor.active:
                         raise HTTPException(403, 'Schedule owner is inactive')
                     require_automation_access(actor)
-                    pipeline = s.get(AutomationPipeline, schedule.pipeline_id)
+                    pipeline = s.get(AutomationPipeline, schedule.pipeline_id, with_for_update=True)
                     if not pipeline:
                         raise HTTPException(404, 'Scheduled pipeline no longer exists')
                     if not os.getenv('LOCAL_RUNNER_TOKEN', '').strip():
                         raise HTTPException(503, 'Local runner is not configured')
                     if time.monotonic() - local_runner_last_seen >= LOCAL_RUNNER_ONLINE_SECONDS:
                         raise HTTPException(503, 'Local runner is offline at the scheduled time')
-                    if pipeline.script_path not in local_runner_scripts:
+                    if pipeline.script_path not in local_runner_scripts():
                         raise HTTPException(409, 'Scheduled .sh path is no longer available on the local runner')
                     run = create_standalone_run(pipeline, actor, s, trigger_type='scheduled')
                     s.commit()
@@ -364,7 +371,7 @@ def create_bitbucket_router(db, user, accessible, require_project_role, obj, pro
             'configured': configured,
             'online': online,
             'runner': '88 PC',
-            'scripts': local_runner_scripts if online else [],
+            'scripts': local_runner_scripts() if online else [],
         }
 
     def public_module(value, submodule_count=0):
@@ -402,6 +409,12 @@ def create_bitbucket_router(db, user, accessible, require_project_role, obj, pro
                 'user_id': value.user_id, 'user_name': owner.name if owner else 'Unknown user',
                 'created_at': value.created_at}
 
+    def lock_pipeline(s, pipeline_id):
+        value = s.get(AutomationPipeline, pipeline_id, with_for_update=True)
+        if value is None:
+            raise HTTPException(404, 'Submodule not found')
+        return value
+
     @router.get('/pipelines')
     def pipelines(s: Session = Depends(db), u: User = Depends(user)):
         require_automation_access(u)
@@ -425,15 +438,33 @@ def create_bitbucket_router(db, user, accessible, require_project_role, obj, pro
             raise HTTPException(409, 'A submodule with this name already exists in that module') from None
         return public_pipeline(value, s)
 
+    @router.delete('/pipelines/{pipeline_id}')
+    def delete_pipeline(pipeline_id: int, s: Session = Depends(db), u: User = Depends(user)):
+        require_automation_access(u)
+        value = lock_pipeline(s, pipeline_id)
+        active = s.scalar(select(AutomationRun.id).where(
+            AutomationRun.pipeline_id == pipeline_id,
+            AutomationRun.state.in_(('PENDING', 'TRIGGERING', 'IN_PROGRESS')),
+        ).limit(1))
+        if active is not None:
+            raise HTTPException(409, 'Wait for the queued or running build before deleting this submodule')
+        s.execute(delete(AutomationPipelineSchedule).where(AutomationPipelineSchedule.pipeline_id == pipeline_id))
+        s.execute(update(AutomationRun).where(AutomationRun.pipeline_id == pipeline_id).values(pipeline_id=None))
+        audit(s, u.id, 'delete', 'automation_pipeline', pipeline_id, None,
+              before={'module_id': value.module_id, 'name': value.name, 'script_path': value.script_path})
+        s.delete(value)
+        s.commit()
+        return {'ok': True}
+
     @router.post('/pipelines/{pipeline_id}/run')
     def run_pipeline(pipeline_id: int, s: Session = Depends(db), u: User = Depends(user)):
         require_automation_access(u)
-        value = obj(s, AutomationPipeline, pipeline_id)
+        value = lock_pipeline(s, pipeline_id)
         if not os.getenv('LOCAL_RUNNER_TOKEN', '').strip():
             raise HTTPException(503, 'Local runner is not configured')
         if time.monotonic() - local_runner_last_seen >= LOCAL_RUNNER_ONLINE_SECONDS:
             raise HTTPException(503, 'Local runner is offline')
-        if value.script_path not in local_runner_scripts:
+        if value.script_path not in local_runner_scripts():
             raise HTTPException(409, 'The saved .sh path is no longer available on the local runner')
         run = create_standalone_run(value, u, s)
         s.commit()
@@ -461,7 +492,7 @@ def create_bitbucket_router(db, user, accessible, require_project_role, obj, pro
     @router.post('/pipeline-schedules')
     def create_pipeline_schedule(body: PipelineScheduleIn, s: Session = Depends(db), u: User = Depends(user)):
         require_automation_access(u)
-        pipeline = obj(s, AutomationPipeline, body.pipeline_id)
+        pipeline = lock_pipeline(s, body.pipeline_id)
         if not body.name.strip():
             raise HTTPException(422, 'Schedule name must not be blank')
         if body.start_local.tzinfo is not None:
@@ -522,8 +553,9 @@ def create_bitbucket_router(db, user, accessible, require_project_role, obj, pro
             raise HTTPException(503, 'Local runner is not configured on the backend')
         if time.monotonic() - local_runner_last_seen >= LOCAL_RUNNER_ONLINE_SECONDS:
             raise HTTPException(503, 'Local runner on the 88 PC is offline')
-        if body.script not in local_runner_scripts and not any(
-            os.path.basename(path) == body.script for path in local_runner_scripts
+        scripts = local_runner_scripts()
+        if body.script not in scripts and not any(
+            os.path.basename(path) == body.script for path in scripts
         ):
             raise HTTPException(422, 'Select an available local .sh script')
         active_run = s.scalar(select(AutomationRun.id).where(
@@ -549,18 +581,31 @@ def create_bitbucket_router(db, user, accessible, require_project_role, obj, pro
 
     @router.post('/local/heartbeat')
     def local_heartbeat(body: LocalHeartbeat = LocalHeartbeat(), _: None = Depends(require_local_runner)):
-        nonlocal local_runner_last_seen, local_runner_scripts
+        nonlocal local_runner_last_seen
         local_runner_last_seen = time.monotonic()
-        local_runner_scripts = body.scripts
+        cutoff = local_runner_last_seen - LOCAL_RUNNER_ONLINE_SECONDS
+        with inventory_lock:
+            for path, seen in list(local_runner_inventory.items()):
+                if seen <= cutoff:
+                    del local_runner_inventory[path]
+            local_runner_inventory.update(dict.fromkeys(body.scripts, local_runner_last_seen))
         return {'ok': True}
 
     @router.post('/local/claim')
-    def local_claim(_: None = Depends(require_local_runner), s: Session = Depends(db)):
+    def local_claim(body: LocalHeartbeat | None = None, _: None = Depends(require_local_runner), s: Session = Depends(db)):
         nonlocal local_runner_last_seen
         local_runner_last_seen = time.monotonic()
+        # Legacy agents can still claim named scripts. Absolute paths require
+        # the claiming runner to advertise the exact path in this request.
+        if body is None or 'scripts' not in body.model_fields_set:
+            eligible = ~AutomationRun.local_script.contains('/')
+        else:
+            scripts = body.scripts
+            eligible = AutomationRun.local_script.in_(set(scripts) | {os.path.basename(path) for path in scripts})
         run = s.scalar(select(AutomationRun).where(
             AutomationRun.source == 'local',
             AutomationRun.state == 'PENDING',
+            eligible,
         ).order_by(AutomationRun.id).with_for_update(skip_locked=True))
         if not run:
             return None

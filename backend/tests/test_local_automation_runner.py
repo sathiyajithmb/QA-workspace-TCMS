@@ -15,11 +15,12 @@ spec.loader.exec_module(worker)
 @pytest.mark.parametrize('exit_code,produce_report,result', [
     (0, True, 'SUCCESSFUL'), (7, True, 'FAILED'), (0, False, 'FAILED'),
 ])
-def test_generic_shell_project_reports_success_and_failure(tmp_path, monkeypatch, exit_code, produce_report, result):
+@pytest.mark.parametrize('extra_script', [False, True])
+def test_generic_shell_project_reports_success_and_failure(tmp_path, monkeypatch, exit_code, produce_report, result, extra_script):
     project = tmp_path / 'project with spaces'
     scripts = project / 'scripts'
     scripts.mkdir(parents=True)
-    script = scripts / 'run smoke.sh'
+    script = (tmp_path if extra_script else scripts) / 'run smoke.sh'
     script.write_text('''#!/bin/bash
 set -eu
 test -z "${LOCAL_RUNNER_TOKEN:-}"
@@ -27,13 +28,15 @@ test "$PWD" = "$EXPECTED_PROJECT"
 '''+('printf \'<testsuite/>\' > "$QA_JUNIT_XML"\nprintf \'<html>Report</html>\' > "$QA_HTML_REPORT"\n' if produce_report else '')+f'exit {exit_code}\n')
     monkeypatch.setattr(worker, 'AUTOMATION_DIR', project)
     monkeypatch.setattr(worker, 'SCRIPT_DIR', scripts)
+    monkeypatch.setattr(worker, 'EXTRA_SCRIPTS', (script,) if extra_script else ())
+    assert worker.available_script_paths() == [str(script)]
     monkeypatch.setattr(worker, 'REPORT_ROOT', tmp_path / 'reports')
     monkeypatch.setenv('EXPECTED_PROJECT', str(project))
     monkeypatch.setenv('LOCAL_RUNNER_TOKEN', 'worker-secret')
     monkeypatch.setenv('LOCAL_PYTHON', sys.executable)
     uploads, finished = [], []
 
-    def run(command, cwd, env, timeout):
+    def run(command, cwd, env, timeout, on_output=None):
         if command[0] == '/bin/bash':
             assert command[1] == str(script)
             assert any(arg.startswith('--junitxml=') for arg in command)
@@ -46,7 +49,7 @@ test "$PWD" = "$EXPECTED_PROJECT"
 
     monkeypatch.setattr(worker, '_run', run)
     monkeypatch.setattr(worker, 'api_request', lambda *args: finished.append(args))
-    worker.execute_run({'run_id':42, 'script':script.name, 'callback_url':'http://tcms/report',
+    worker.execute_run({'run_id':42, 'script':str(script) if extra_script else script.name, 'callback_url':'http://tcms/report',
                         'callback_token':'report-secret'}, 'worker-secret')
     assert len(uploads) == int(produce_report)
     assert finished[0][0] == 'local/runs/42/finish'

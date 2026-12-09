@@ -115,6 +115,54 @@ def test_missing_setup_and_dispatch_failure_are_visible(client, configured, monk
     assert len(client.get(f"/api/automation/runs?project_id={project['id']}").json()) == 1
 
 
+def test_standalone_run_is_claimed_only_by_the_runner_with_its_script(client, monkeypatch):
+    monkeypatch.setenv('LOCAL_RUNNER_TOKEN', 'local-runner-test-token')
+    headers = {'Authorization': 'Bearer local-runner-test-token'}
+    base = '/api/automation'
+    script = '/runner/secondopinion/secondopinion.sh'
+    other_script = '/other/secondopinion.sh'
+    module = client.post(f'{base}/modules', json={'name': 'Secondopinion'}).json()
+    pipeline = client.post(f'{base}/pipelines', json={
+        'name': 'Sanity', 'module_id': module['id'], 'script_path': script,
+    }).json()
+    for path in (script, other_script):
+        assert client.post(f'{base}/local/heartbeat', headers=headers, json={'scripts': [path]}).status_code == 200
+    queued = client.post(f"{base}/pipelines/{pipeline['id']}/run")
+    assert queued.status_code == 200, queued.text
+    for body in ({}, {'scripts': []}, {'scripts': [other_script]}):
+        claim = client.post(f'{base}/local/claim', headers=headers, json=body)
+        assert claim.status_code == 200
+        assert claim.json() is None
+    claim = client.post(f'{base}/local/claim', headers=headers, json={'scripts': [script]})
+    assert claim.status_code == 200
+    assert claim.json()['run_id'] == queued.json()['id']
+    assert claim.json()['script'] == script
+
+
+def test_delete_submodule_blocks_active_builds_and_preserves_finished_builds(client, monkeypatch):
+    monkeypatch.setenv('LOCAL_RUNNER_TOKEN', 'local-runner-test-token')
+    headers = {'Authorization': 'Bearer local-runner-test-token'}
+    base = '/api/automation'
+    script = '/runner/secondopinion.sh'
+    module = client.post(f'{base}/modules', json={'name': 'Secondopinion'}).json()
+    pipeline = client.post(f'{base}/pipelines', json={
+        'name': 'Sanity', 'module_id': module['id'], 'script_path': script,
+    }).json()
+    url = f"{base}/pipelines/{pipeline['id']}"
+    assert client.post(f'{base}/local/heartbeat', headers=headers, json={'scripts': [script]}).status_code == 200
+    run = client.post(f'{url}/run').json()
+    assert client.delete(url).status_code == 409
+    assert client.post(f'{base}/local/claim', headers=headers, json={'scripts': [script]}).status_code == 200
+    assert client.post(f"{base}/local/runs/{run['id']}/finish", headers=headers,
+                       json={'result': 'SUCCESSFUL'}).status_code == 200
+    assert client.delete(url).status_code == 200
+    assert client.delete(url).status_code == 404
+    assert not client.get(f'{base}/pipelines').json()
+    assert client.get(f'{base}/modules').json()[0]['submodule_count'] == 0
+    with main.SessionLocal() as session:
+        assert session.get(AutomationRun, run['id']).pipeline_id is None
+
+
 def test_local_runner_queue_report_and_completion(client, monkeypatch):
     monkeypatch.setenv('LOCAL_RUNNER_TOKEN', 'local-runner-test-token')
     project = make_project(client)

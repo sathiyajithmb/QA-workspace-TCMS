@@ -18,6 +18,11 @@ AUTOMATION_DIR = Path(os.getenv(
     'AUTOMATION_DIR', '/home/docpanel/Automation/onboarding_pipeline_testscript')).resolve()
 SCRIPT_DIR = Path(os.getenv(
     'LOCAL_RUN_SCRIPTS_DIR', str(AUTOMATION_DIR / 'tcms-scripts'))).resolve()
+EXTRA_SCRIPTS = tuple(
+    Path(value.strip())
+    for value in os.getenv('LOCAL_RUN_EXTRA_SCRIPTS', '').replace(os.pathsep, '\n').splitlines()
+    if value.strip()
+)
 REPORT_ROOT = Path(os.getenv(
     'REPORT_ROOT', '/home/docpanel/Automation_report/onboarding/tcms-local-runs'))
 POLL_SECONDS = 5
@@ -64,7 +69,15 @@ def available_scripts():
 
 
 def available_script_paths():
-    return [str((SCRIPT_DIR / name).resolve()) for name in available_scripts()]
+    paths = [str((SCRIPT_DIR / name).resolve()) for name in available_scripts()]
+    for path in EXTRA_SCRIPTS:
+        if (path.is_absolute() and not path.is_symlink() and path.is_file()
+                and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_. -]{0,115}\.sh', path.name)):
+            paths.append(str(path.resolve()))
+    paths = list(dict.fromkeys(paths))
+    if len(paths) > 100:
+        raise RunnerError('The local runner may advertise at most 100 .sh files')
+    return paths
 
 
 def _run(command, cwd, env, timeout, on_output=None):
@@ -115,6 +128,11 @@ def execute_run(run, token):
     if script_ref in script_names:
         script_name = script_ref
         script_path = SCRIPT_DIR / script_name
+    elif script_ref and Path(script_ref).name == script_ref:
+        matches = [Path(path) for path in available_script_paths() if Path(path).name == script_ref]
+        if len(matches) != 1:
+            raise RunnerError('The selected .sh script is no longer available on the 88 PC')
+        script_path = matches[0]
     else:
         requested_path = Path(script_ref or '')
         if not requested_path.is_absolute():
@@ -122,11 +140,8 @@ def execute_run(run, token):
         if requested_path.is_symlink():
             raise RunnerError('The selected .sh script must not be a symlink')
         script_path = requested_path.resolve()
-        script_name = script_path.name
-    if script_name not in script_names:
+    if str(script_path) not in available_script_paths():
         raise RunnerError('The selected .sh script is no longer available on the 88 PC')
-    if script_path.resolve().parent != SCRIPT_DIR or script_path.is_symlink() or not script_path.is_file():
-        raise RunnerError('The selected .sh script must be a regular file in the configured script directory')
     venv_python = AUTOMATION_DIR / '.venv/bin/python'
     python = Path(os.getenv('LOCAL_PYTHON', str(venv_python if venv_python.is_file() else sys.executable)))
     upload = Path(__file__).resolve().with_name('upload_junit.py')
@@ -196,10 +211,16 @@ def run_forever():
     stop = threading.Event()
 
     def heartbeat():
+        last_scripts = None
         while not stop.is_set():
             try:
-                api_request('local/heartbeat', token, {'scripts': available_script_paths()})
+                scripts = available_script_paths()
+                api_request('local/heartbeat', token, {'scripts': scripts})
+                if scripts != last_scripts:
+                    print(f'TCMS accepted runner inventory with {len(scripts)} script(s)', flush=True)
+                    last_scripts = scripts
             except RunnerError as exc:
+                last_scripts = None
                 print(exc, flush=True)
             stop.wait(10)
 
@@ -208,7 +229,7 @@ def run_forever():
     try:
         while not stop.is_set():
             try:
-                run = api_request('local/claim', token)
+                run = api_request('local/claim', token, {'scripts': available_script_paths()})
                 if run:
                     print(f"Starting local automation run #{run['run_id']}", flush=True)
                     try:

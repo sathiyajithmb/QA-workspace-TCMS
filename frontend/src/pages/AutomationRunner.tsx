@@ -153,6 +153,20 @@ export default function AutomationRunner({canManage,api}: {canManage:boolean;api
     await load();
   });
 
+  const deletePipeline=async(pipeline:Row)=>{
+    const {submodule}=moduleAndSubmodule(pipeline);
+    if(!window.confirm(`Delete "${submodule}" and its schedules?`))return;
+    await task(async()=>{
+      await api(`/automation/pipelines/${pipeline.id}`,{method:'DELETE'});
+      setSelectedPipelineId(null);
+      setConsoleRunId(null);
+      setViewReport(null);
+      setReportRunId(null);
+      await load();
+      setMessage(`${submodule} deleted.`);
+    });
+  };
+
   return <div className="automation-workspace">
     <div className="automation-workspace-header">
       <div><span className="automation-workspace-kicker">WORKSPACE</span><h2>{section==='Automations'?(selectedPipelineId?'Builds':selectedModule?.name||'Modules'):section}</h2></div>
@@ -198,7 +212,14 @@ export default function AutomationRunner({canManage,api}: {canManage:boolean;api
       {selectedModule&&!selectedPipelineId&&<section className="automation-pipelines-section automation-browser"><div className="automation-browser-heading"><div><h3>Submodules</h3></div><button onClick={()=>{setName('');setScriptPath('');setSection('Create automation');}}><Plus size={15}/>Create submodule</button></div>
         {!modulePipelines.length?<div className="automation-empty-state">No submodules yet. Add one to get started.</div>:<Table headers={['Submodule','Script','Last run','Status']}>{modulePipelines.map(pipeline=>{const submodule=moduleAndSubmodule(pipeline).submodule;const latest=runs.find(run=>run.pipeline_id===pipeline.id);const outcome=latest?runOutcome(latest):null;return <tr className="automation-browser-row" key={pipeline.id} onClick={()=>setSelectedPipelineId(pipeline.id)}><td><span className="automation-repo-name"><Folder size={18}/><strong>{submodule}</strong><ChevronRight size={15}/></span></td><td className="automation-script-path">{pipeline.script_path}</td><td>{latest?relativeTime(latest.started_at||latest.created_at):'—'}</td><td>{outcome?<span className={`automation-run-status ${outcome.tone}`}>{outcome.label}</span>:<span className="automation-build-none">No builds</span>}</td></tr>})}</Table>}
       </section>}
-      {selectedModule&&selectedPipelineId&&(()=>{const selected=pipelines.find(item=>item.id===selectedPipelineId);if(!selected)return null;const submodule=moduleAndSubmodule(selected).submodule;const matchingRuns=runs.filter(run=>run.pipeline_id===selected.id);return <section className="automation-pipelines-section automation-browser"><div className="automation-browser-heading"><div><p className="automation-workspace-kicker">SUBMODULE</p><h3>{submodule}</h3><p className="automation-script-path">{selected.script_path}</p></div><button disabled={busy||!runner.online||activeRunCount>0} onClick={()=>void runPipeline(selected)}><Play size={15}/>{busy&&runningId===selected.id?'Starting…':'Run'}</button></div>
+      {selectedModule&&selectedPipelineId&&(()=>{const selected=pipelines.find(item=>item.id===selectedPipelineId);if(!selected)return null;const submodule=moduleAndSubmodule(selected).submodule;const matchingRuns=runs.filter(run=>run.pipeline_id===selected.id);return <section className="automation-pipelines-section automation-browser">
+        <div className="automation-browser-heading">
+          <div><p className="automation-workspace-kicker">SUBMODULE</p><h3>{submodule}</h3><p className="automation-script-path">{selected.script_path}</p></div>
+          <div className="automation-run-actions">
+            <button disabled={busy||!runner.online||activeRunCount>0} onClick={()=>void runPipeline(selected)}><Play size={15}/>{busy&&runningId===selected.id?'Starting…':'Run'}</button>
+            <button type="button" className="danger" disabled={busy} onClick={()=>void deletePipeline(selected)}>Delete submodule</button>
+          </div>
+        </div>
         {!runner.online&&<p className="warning">Local runner is offline.</p>}
         {matchingRuns.length===0?<div className="automation-empty-state">No builds yet. Select Run to start this submodule.</div>:<><h4 className="automation-builds-heading">Build history</h4><Table headers={['Build','Status','Started','Duration','Actions']}>{matchingRuns.map(run=>{const outcome=runOutcome(run);const started=run.started_at||run.created_at;return <tr key={run.id}><td><strong>#{run.id}</strong><small className="automation-run-id">{run.trigger_type==='scheduled'?'Scheduled':'Manual'} · {run.user_name||'—'}</small></td><td><span className={`automation-run-status ${outcome.tone}`}>{outcome.label}</span>{run.error&&<details className="automation-run-error"><summary>Details</summary><p>{run.error}</p></details>}</td><td><time title={runTime(started)}>{relativeTime(started)}</time></td><td>{runDuration(run)}</td><td><div className="automation-run-actions"><button className="secondary" onClick={()=>setConsoleRunId(run.id)}>Terminal</button>{run.html_report_url&&<button onClick={()=>{setViewReport(run);setReportRunId(run.id);}}>Report</button>}</div></td></tr>})}</Table></>}
         {selectedConsoleRun&&selectedConsoleRun.pipeline_id===selected.id&&<Panel title={`Build #${selectedConsoleRun.id} · ${submodule}`}><div className="automation-console-heading"><span className={`automation-run-status ${consoleActive?'running':runOutcome(selectedConsoleRun).tone}`}>{consoleActive?'In progress':runOutcome(selectedConsoleRun).label}</span></div><pre ref={terminal} className="automation-terminal" aria-live="polite">{consoleText||(consoleActive?'Waiting for runner output…':'No console output was recorded for this build.')}</pre>{consoleTruncated&&<p className="automation-history-note">Terminal output reached its 1,000,000 character storage limit.</p>}</Panel>}
