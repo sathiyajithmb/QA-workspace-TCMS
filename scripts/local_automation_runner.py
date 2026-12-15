@@ -23,6 +23,11 @@ EXTRA_SCRIPTS = tuple(
     for value in os.getenv('LOCAL_RUN_EXTRA_SCRIPTS', '').replace(os.pathsep, '\n').splitlines()
     if value.strip()
 )
+EXTRA_SCRIPT_DIRS = tuple(
+    Path(value.strip())
+    for value in os.getenv('LOCAL_RUN_EXTRA_SCRIPT_DIRS', '').replace(os.pathsep, '\n').splitlines()
+    if value.strip()
+)
 REPORT_ROOT = Path(os.getenv(
     'REPORT_ROOT', '/home/docpanel/Automation_report/onboarding/tcms-local-runs'))
 POLL_SECONDS = 5
@@ -73,6 +78,15 @@ def available_script_paths():
     for path in EXTRA_SCRIPTS:
         if (path.is_absolute() and not path.is_symlink() and path.is_file()
                 and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_. -]{0,115}\.sh', path.name)):
+            paths.append(str(path.resolve()))
+    for directory in EXTRA_SCRIPT_DIRS:
+        if not directory.is_absolute() or directory.is_symlink() or not directory.is_dir():
+            continue
+        for path in sorted(directory.iterdir(), key=lambda item: item.name.lower()):
+            if path.suffix != '.sh' or path.is_symlink() or not path.is_file():
+                continue
+            if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_. -]{0,115}\.sh', path.name):
+                continue
             paths.append(str(path.resolve()))
     paths = list(dict.fromkeys(paths))
     if len(paths) > 100:

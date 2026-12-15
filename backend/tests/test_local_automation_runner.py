@@ -67,3 +67,16 @@ def test_unapproved_script_is_rejected(tmp_path, monkeypatch):
     for name in ('link.sh', '../outside.sh'):
         with pytest.raises(worker.RunnerError, match='no longer available'):
             worker.execute_run({'run_id':1, 'script':name}, 'worker-secret')
+
+
+def test_additional_script_directory_is_discovered(tmp_path, monkeypatch):
+    scripts = tmp_path / 'scripts'
+    scripts.mkdir()
+    script = scripts / 'run_radiologist_panel.sh'
+    script.write_text('exit 0')
+    (scripts / '_run_test.sh').write_text('exit 0')
+    monkeypatch.setattr(worker, 'SCRIPT_DIR', tmp_path / 'default-scripts')
+    monkeypatch.setattr(worker, 'EXTRA_SCRIPTS', ())
+    monkeypatch.setattr(worker, 'EXTRA_SCRIPT_DIRS', (scripts,))
+
+    assert worker.available_script_paths() == [str(script.resolve())]
