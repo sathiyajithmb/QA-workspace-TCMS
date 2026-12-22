@@ -3411,6 +3411,16 @@
 .pm-root .mail-recipients { flex: 1; min-height: 38px; padding: 4px 8px; }
 .pm-root .mail-recipients input { height: 26px; }
 .pm-root .mail-chip { padding-top: 1px; padding-bottom: 1px; }
+.pm-root .recipient-picker { position: relative; flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.pm-root .recipient-picker .mail-recipients { cursor: text; }
+.pm-root .recipient-menu { position: absolute; z-index: 30; top: calc(100% + 4px); left: 0; right: 0; max-height: 280px; overflow-y: auto; display: flex; flex-direction: column; padding: 4px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--panel, #1b1f2a); box-shadow: var(--shadow-lg); }
+.pm-root .recipient-tools { display: flex; gap: 6px; padding: 2px 2px 6px; border-bottom: 1px solid var(--line); margin-bottom: 4px; }
+.pm-root .recipient-tools button { height: 28px; padding: 0 10px; font-size: 12px; }
+.pm-root .recipient-menu [role="option"] { display: flex; align-items: baseline; gap: 10px; justify-content: flex-start; width: 100%; height: auto; padding: 6px 10px; border: 0; background: transparent; box-shadow: none; text-align: left; font-weight: 400; color: var(--ink); }
+.pm-root .recipient-menu [role="option"].on { background: var(--accent-soft); }
+.pm-root .recipient-menu [role="option"] strong { font-weight: 600; }
+.pm-root .recipient-menu [role="option"] small { color: var(--muted); }
+.pm-root .recipient-menu p { margin: 0; padding: 8px 10px; font-size: 12.5px; }
 .pm-root .mail-row { gap: 8px; flex-wrap: nowrap; }
 .pm-root .mail-row label { flex: 1 1 0; min-width: 0; }
 .pm-root .mail-row .mail-subject-inline { flex: 2 1 0; }

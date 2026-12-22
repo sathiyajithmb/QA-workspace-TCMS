@@ -1,5 +1,5 @@
 import React from 'react'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { BACKLOG, defaultSprintId, readyTasks, selectableSprints, sprintLabel } from '../lib/scrum'
 
 let nextKey = 0
@@ -96,7 +96,11 @@ export default function AddTasks({ people, sprints, sprintId, onAdd, onClose }) 
       list.length > 1 ? list.filter((r) => r.key !== key) : [blankRow(defaultPerson, startSprint)]
     )
 
+  const submitted = useRef(false)
   const done = () => {
+    // One click adds the rows once, even if Done is hit twice before the dialog closes.
+    if (submitted.current) return
+    submitted.current = true
     if (ready.length) onAdd(ready)
     onClose()
   }

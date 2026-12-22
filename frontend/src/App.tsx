@@ -4,6 +4,7 @@ import TestCases from './pages/TestCases';
 import Dashboard from './pages/Dashboard';
 import {Panel, Table, SelectField, Field} from './components/ui';
 import ThemeToggle from './components/ThemeToggle';
+import GlobalSearch, {type SearchTarget} from './components/GlobalSearch';
 import UnsavedChangesDialog from './components/UnsavedChangesDialog';
 // @ts-ignore -- plain JS module
 import {confirmLeave} from './pm/lib/unsavedGuard';
@@ -56,6 +57,7 @@ export default function App() {
   const [form,setForm]=useState<Row>({});
   const [editProjectId,setEditProjectId]=useState(0);
   const [showArchived,setShowArchived]=useState(false);
+  const [navKey,setNavKey]=useState(0);
   useEffect(()=>{sessionStorage.setItem('qa-current-page',page);},[page]);
   useEffect(()=>{
     if(!projectMenuOpen)return;
@@ -152,6 +154,18 @@ export default function App() {
     finally{setAuthBusy(false);}
   };
   const handleLogout=async()=>{try{await api('/auth/logout',{method:'POST'});}finally{setAuthenticated(false);setUser(null);setProjectId(0);setCycleId(0);}};
+  // A search result: leave the current page (asking about unsaved edits), put the deep link
+  // in the URL and remount the target page so it reads it.
+  const openFromSearch=(target:SearchTarget)=>{
+    void confirmLeave().then(leave=>{
+      if(!leave)return;
+      const url=new URL(window.location.href);url.search='';
+      Object.entries(target.params??{}).forEach(([key,value])=>url.searchParams.set(key,value));
+      window.history.replaceState(null,'',url);
+      if(target.projectId)setProjectId(target.projectId);
+      setForm({});setPage(target.page as Page);setNavKey(n=>n+1);
+    });
+  };
   const memberOptions=projectMembers.map((m:Row)=>({value:m.user_id,label:`${m.name} (${m.role})`}));
   const cycleOptions=cycles.map(c=>({value:c.id,label:`${c.name} · ${c.environment}`}));
 
@@ -175,7 +189,7 @@ export default function App() {
       <nav className="nav-list" aria-label="Main navigation">{pages.filter(p=>p!=='SprintBoard'||isAdmin||isGlobalLead).map(p=>{const Icon=pageIcons[p];return <button key={p} className={`nav ${page===p?'active':''}`} onClick={()=>{if(p===page&&new URLSearchParams(window.location.search).get('view')!=='sprint-tasks')return;void confirmLeave().then(leave=>{if(!leave)return;if(new URLSearchParams(window.location.search).get('view')==='sprint-tasks')window.history.replaceState(null,'',window.location.pathname);setPage(p);setForm({});});}}><Icon size={17}/><span>{p}</span></button>;})}</nav>
       <div className="sidebar-footer"><div className="user-avatar">{String(user?.name??'U').split(/\s+/).map((part:string)=>part[0]).join('').slice(0,2).toUpperCase()}</div><div className="user-meta"><strong>{user?.name}</strong><small>{currentRole}</small></div><button className="nav sign-out" aria-label="Sign out" title="Sign out" onClick={()=>void handleLogout()}><LogOut size={17}/></button></div>
     </aside>
-    <div className="main-shell"><main className={`content ${page==='Test Cases'?'test-cases-page':''} ${page==='SprintBoard'&&new URLSearchParams(window.location.search).get('view')==='sprint-tasks'?'resource-task-page':''}`}><header className="page-header"><div className="page-heading"><h1>{page}</h1></div><div className="page-header-actions"><ThemeToggle inline/>{page!=='SprintBoard'&&page!=='Automation'&&<div className="project-switcher" ref={projectMenuRef}><button type="button" className="header-project" aria-haspopup="listbox" aria-expanded={projectMenuOpen} onClick={()=>setProjectMenuOpen(open=>!open)}><Folder size={16}/><span>{projects.find(p=>p.id===projectId)?.name??'No project selected'}</span></button>{projectMenuOpen&&<div className="project-menu" role="listbox" aria-label="Projects">{projects.map(p=><button type="button" role="option" aria-selected={projectId===p.id} key={p.id} className={`project-menu-option ${projectId===p.id?'active':''}`} title={p.name} onClick={()=>{setProjectId(p.id);setProjectMenuOpen(false);}}>{p.name}</button>)}{!projects.length&&<p className="no-projects">No projects available</p>}</div>}</div>}</div></header>
+    <div className="main-shell"><main className={`content ${page==='Test Cases'?'test-cases-page':''} ${page==='SprintBoard'&&new URLSearchParams(window.location.search).get('view')==='sprint-tasks'?'resource-task-page':''}`}><header className="page-header"><div className="page-heading"><h1>{page}</h1></div><GlobalSearch api={api} pages={pages.filter(p=>p!=='SprintBoard'||isAdmin||isGlobalLead)} projectId={projectId} projects={projects} cases={cases} plans={plans} cycles={cycles} users={users} canSeeBoard={isAdmin||isGlobalLead} isAdmin={isAdmin} onOpen={openFromSearch}/><div className="page-header-actions"><ThemeToggle inline/>{page!=='SprintBoard'&&page!=='Automation'&&<div className="project-switcher" ref={projectMenuRef}><button type="button" className="header-project" aria-haspopup="listbox" aria-expanded={projectMenuOpen} onClick={()=>setProjectMenuOpen(open=>!open)}><Folder size={16}/><span>{projects.find(p=>p.id===projectId)?.name??'No project selected'}</span></button>{projectMenuOpen&&<div className="project-menu" role="listbox" aria-label="Projects">{projects.map(p=><button type="button" role="option" aria-selected={projectId===p.id} key={p.id} className={`project-menu-option ${projectId===p.id?'active':''}`} title={p.name} onClick={()=>{setProjectId(p.id);setProjectMenuOpen(false);}}>{p.name}</button>)}{!projects.length&&<p className="no-projects">No projects available</p>}</div>}</div>}</div></header>
       {error&&<div className="error" role="alert" onClick={()=>setError('')}>{error} ×</div>}
       {!projectId&&page!=='Dashboard'&&page!=='Test Cases'&&page!=='Projects'&&page!=='Admin'&&page!=='SprintBoard'&&page!=='Automation'&&<Panel title="No project selected">Create a project or ask an administrator to grant you access.</Panel>}
 
@@ -185,7 +199,7 @@ export default function App() {
       {canLead&&<Panel title={editProjectId?'Edit project':'Create project'}>{field('key','Project key')}{field('name','Project name')}{field('description','Description')}<button onClick={()=>void run(async()=>{if(editProjectId)await api(`/projects/${editProjectId}`,{method:'PATCH',body:JSON.stringify({key:form.key,name:form.name,description:form.description})});else await post('/projects',{key:form.key,name:form.name,description:form.description??''});setEditProjectId(0);setForm({});})}>Save project</button></Panel>}
       {canLead&&projectId>0&&<Panel title="Project membership"><div className="grid">{field('memberEmail','Find user by email')}{select('memberRole','Project role',projectRoles)}<button onClick={()=>void run(async()=>{const target=users.find(x=>x.email.toLowerCase()===String(form.memberEmail??'').toLowerCase());if(!target)throw new Error('No user with that email');await post(`/projects/${projectId}/members`,{user_id:target.id,role:form.memberRole||'tester'});})}>Grant or update access</button></div><Table headers={['Name','Email','Project role']}>{projectMembers.map((m:Row)=><tr key={m.user_id}><td>{m.name}</td><td>{m.email}</td><td>{m.role}</td></tr>)}</Table></Panel>}</>}
 
-      {page==='Test Cases'&&<TestCases key={projectId} projectId={projectId} canWrite={canWrite} api={api} onChanged={refreshProject}/> }
+      {page==='Test Cases'&&<TestCases key={`${projectId}-${navKey}`} projectId={projectId} canWrite={canWrite} api={api} onChanged={refreshProject}/> }
 
       {page==='Plans & Cycles'&&projectId>0&&<><Panel title="Create test plan">{field('planName','Name','text',true)}{field('release','Release')}{field('scope','Scope')}{field('caseIds','Selected case IDs (comma separated)')}<button onClick={()=>void run(()=>post('/plans',{project_id:projectId,name:form.planName,release:form.release??'',scope:form.scope??'',case_ids:String(form.caseIds??'').split(',').map((x:string)=>Number(x.trim())).filter(Boolean)}))}>Create plan with cases</button></Panel><Panel title="Plans"><Table headers={['Name','Release','Scope','Owner','Cases']}>{plans.map(p=><tr key={p.id}><td>{p.name}</td><td>{p.release}</td><td>{p.scope}</td><td>{p.owner_id??'—'}</td><td><button onClick={()=>void api(`/plans/${p.id}/cases`).then(rows=>setForm(f=>({...f,planCases:rows}))).catch(e=>setError(String(e)))}>View</button></td></tr>)}</Table>{form.planCases&&<pre>{JSON.stringify(form.planCases,null,2)}</pre>}</Panel>      <Panel title="Create cycle"><SelectField label="Plan" value={form.plan_id??''} onChange={v=>setForm(f=>({...f,plan_id:Number(v)}))} items={plans.map(p=>({value:p.id,label:p.name}))}/>{field('cycleName','Cycle name','text',true)}{field('environment','Environment')}<div className="grid">{field('start_date','Start date','date')}{field('end_date','End date','date')}</div><button onClick={()=>void run(()=>post('/cycles',{plan_id:Number(form.plan_id),name:form.cycleName,environment:form.environment||'QA',start_date:form.start_date||null,end_date:form.end_date||null}))}>Create cycle</button></Panel><Panel title="Cycles"><Table headers={['Name','Environment','Starts','Ends']}>{cycles.map(c=><tr key={c.id}><td>{c.name}</td><td>{c.environment}</td><td>{String(c.start_date??'')}</td><td>{String(c.end_date??'')}</td></tr>)}</Table></Panel></>}
 
@@ -193,7 +207,7 @@ export default function App() {
 
       {page==='Automation'&&<AutomationRunner canManage={isAdmin||isGlobalLead} api={api}/>}
 
-      {page==='SprintBoard'&&((isAdmin||isGlobalLead)?<ResourceManagement api={api}/>:<Panel title="SprintBoard">Only administrators and QA / Test Leads can access the team tracker.</Panel>)}
+      {page==='SprintBoard'&&((isAdmin||isGlobalLead)?<ResourceManagement key={navKey} api={api}/>:<Panel title="SprintBoard">Only administrators and QA / Test Leads can access the team tracker.</Panel>)}
       {page==='Admin'&&<>{isAdmin?<><Panel title="User administration"><Table headers={['Name','Email','Global roles','Active','Update']}>{users.map(u=><tr key={u.id}><td>{u.name}</td><td>{u.email}</td><td><RoleCheckboxes name={`Roles for ${u.email}`} value={u.roles??[u.role]} onChange={roles=>setUsers(prev=>prev.map(x=>x.id===u.id?{...x,roles}:x))}/></td><td><input type="checkbox" checked={u.active} onChange={e=>setUsers(prev=>prev.map(x=>x.id===u.id?{...x,active:e.target.checked}:x))}/></td><td><button onClick={()=>void run(()=>api(`/users/${u.id}`,{method:'PATCH',body:JSON.stringify({roles:users.find(x=>x.id===u.id)?.roles??[u.role],active:users.find(x=>x.id===u.id)?.active})}))}>Save</button></td></tr>)}</Table></Panel><Panel title="Create user">{field('newName','Name','text',true)}{field('newEmail','Email','email',true)}{field('newPassword','Temporary password (12+ characters)','password',true)}<RoleCheckboxes name="New account roles" value={form.newRoles??['tester']} onChange={newRoles=>setForm(prev=>({...prev,newRoles}))}/><button onClick={()=>void run(()=>post('/users',{name:form.newName,email:form.newEmail,password:form.newPassword,roles:form.newRoles??['tester']}))}>Create Username</button></Panel></>:<Panel title="Administration">Only an administrator can manage accounts.</Panel>}</>}
     </main></div>
   </div>;

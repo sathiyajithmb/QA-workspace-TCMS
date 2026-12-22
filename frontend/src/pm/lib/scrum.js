@@ -67,6 +67,10 @@ export const blankTask = () => ({
   // Typed by hand. Once a task has time entries they are what counts, and this
   // is left alone rather than quietly overwritten.
   spent: 0,
+  // Hours are kept per sprint. `estimate`, `spent` and the entries stamped with the
+  // task's own sprint are that sprint's hours; the sprints the task has left keep
+  // theirs here, { [sprintId]: { estimate, spent } }, so each sprint's totals stay put.
+  sprintHours: {},
   // Testing record, written by whoever tests the task.
   testResult: 'Not Run',
   testDetails: '',
@@ -96,7 +100,9 @@ export const normalizeEntry = (e, fallbackId) => ({
   id: e?.id || fallbackId || newId('en'),
   start: typeof e?.start === 'string' ? e.start : '',
   end: typeof e?.end === 'string' ? e.end : '',
-  note: String(e?.note ?? '')
+  note: String(e?.note ?? ''),
+  // The sprint the time was worked in; an entry without one belongs to the task's sprint.
+  ...(typeof e?.sprintId === 'string' ? { sprintId: e.sprintId } : {})
 })
 export const blankPerson = () => ({ id: '', name: '', email: '', role: '', deleted: false, tasks: [], log: [] })
 export const blankNote = () => ({ id: '', date: '', text: '' })
@@ -138,7 +144,19 @@ export function todayISO() {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
 }
 
-export const normalizeTask = (t) => ({
+/** { [sprintId]: { estimate, spent } } with anything unusable (and all-zero sprints) dropped. */
+const normalizeSprintHours = (raw) => {
+  const out = {}
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out
+  for (const [id, value] of Object.entries(raw)) {
+    const estimate = hours(value?.estimate)
+    const spent = hours(value?.spent)
+    if (estimate || spent) out[id] = { estimate, spent }
+  }
+  return out
+}
+
+export const normalizeTask = (t) => withEntrySprints({
   ...blankTask(),
   id: t?.id || newId('tk'),
   title: String(t?.title ?? ''),
@@ -158,6 +176,7 @@ export const normalizeTask = (t) => ({
   notesAt: typeof t?.notesAt === 'string' ? t.notesAt : '',
   estimate: hours(t?.estimate),
   spent: hours(t?.spent),
+  sprintHours: normalizeSprintHours(t?.sprintHours),
   testResult: TEST_RESULTS.includes(t?.testResult) ? t.testResult : 'Not Run',
   testDetails: String(t?.testDetails ?? ''),
   environment: String(t?.environment ?? ''),
@@ -172,6 +191,12 @@ export const normalizeTask = (t) => ({
   trackerBase: typeof t?.trackerBase === 'string' ? t.trackerBase : '',
   entries: Array.isArray(t?.entries) ? t.entries.filter(Boolean).map((entry, index) => normalizeEntry(entry, `en_${t?.id || 'legacy'}_${index}`)) : []
 })
+
+/** Time logged before hours were kept per sprint belongs to the sprint the task is in. */
+function withEntrySprints(task) {
+  if (task.entries.every((e) => typeof e.sprintId === 'string')) return task
+  return { ...task, entries: task.entries.map((e) => (typeof e.sprintId === 'string' ? e : { ...e, sprintId: task.sprintId })) }
+}
 
 /**
  * A datetime-local input speaks local wall-clock time; entries are stored as
@@ -223,7 +248,103 @@ export function trackedHours(task, now = Date.now()) {
  * are any; the typed figure is what a task without them has to go on.
  */
 export function spentHours(task, now = Date.now()) {
-  return task?.entries?.length ? trackedHours(task, now) : hours(task?.spent)
+  return spentIn(task, task?.sprintId ?? BACKLOG, now)
+}
+
+/** The sprint an entry was worked in (an unstamped one belongs to the task's own). */
+const entrySprint = (task, entry) => (typeof entry?.sprintId === 'string' ? entry.sprintId : task?.sprintId ?? BACKLOG)
+
+/** Hours the task was estimated at for one sprint: the current one, or one it has left. */
+export function estimateIn(task, sprintId) {
+  return hours(sprintId === (task?.sprintId ?? BACKLOG) ? task?.estimate : task?.sprintHours?.[sprintId]?.estimate)
+}
+
+/**
+ * Hours the task cost in one sprint. As ever, time entries are the record once
+ * the sprint has any; the typed figure is what a sprint without them goes on.
+ */
+export function spentIn(task, sprintId, now = Date.now()) {
+  const mine = (task?.entries || []).filter((entry) => entrySprint(task, entry) === sprintId)
+  if (mine.length) return Math.round(mine.reduce((n, entry) => n + entryHours(entry, now), 0) * 100) / 100
+  return hours(sprintId === (task?.sprintId ?? BACKLOG) ? task?.spent : task?.sprintHours?.[sprintId]?.spent)
+}
+
+/** Whether a sprint has time entries, which then stand in for a typed figure. */
+export const hasEntriesIn = (task, sprintId) => (task?.entries || []).some((entry) => entrySprint(task, entry) === sprintId)
+
+/**
+ * Hours recorded in a sprint on tasks that have since moved on to another one:
+ * the sprint's own figures, which the tasks' current numbers no longer show.
+ */
+export function movedOnHours(people, sprintId, now = Date.now()) {
+  const out = { tasks: 0, estimate: 0, spent: 0 }
+  for (const person of people) {
+    for (const task of person.tasks) {
+      if (task.sprintId === sprintId) continue
+      const estimate = estimateIn(task, sprintId)
+      const spent = spentIn(task, sprintId, now)
+      if (!estimate && !spent) continue
+      out.tasks += 1
+      out.estimate += estimate
+      out.spent += spent
+    }
+  }
+  out.estimate = Math.round(out.estimate * 100) / 100
+  out.spent = Math.round(out.spent * 100) / 100
+  return out
+}
+
+/**
+ * What changing the sprint does to the hours: the sprint being left keeps what
+ * was estimated and typed in it, and the one being entered starts from what it
+ * had before (nothing, the first time). Hours planned in the backlog are not a
+ * sprint's, so they travel with the task into its first one.
+ */
+function hoursOnMove(task, patch) {
+  const from = task.sprintId ?? BACKLOG
+  const to = patch.sprintId
+  const kept = { ...(task.sprintHours || {}) }
+  const out = {}
+  if (from === BACKLOG && to !== BACKLOG) {
+    out.estimate = hours(task.estimate)
+    out.spent = hours(task.spent)
+  } else {
+    if (hours(task.estimate) || hours(task.spent)) kept[from] = { estimate: hours(task.estimate), spent: hours(task.spent) }
+    out.estimate = hours(kept[to]?.estimate)
+    out.spent = hours(kept[to]?.spent)
+    delete kept[to]
+  }
+  if ('estimate' in patch) out.estimate = hours(patch.estimate)
+  if ('spent' in patch) out.spent = hours(patch.spent)
+  out.sprintHours = kept
+  return out
+}
+
+/** Gives every entry the sprint it was worked in; the backlog's time goes with the task into its first sprint. */
+function stampEntries(entries, from, to) {
+  return entries.map((entry) => {
+    if (typeof entry.sprintId !== 'string') return { ...entry, sprintId: to }
+    return from === BACKLOG && to !== BACKLOG && entry.sprintId === BACKLOG ? { ...entry, sprintId: to } : entry
+  })
+}
+
+/** Sets one sprint's hours, wherever they are kept, as a patch to merge onto the task. */
+export function hoursPatch(task, sprintId, { estimate, spent }) {
+  if (sprintId === (task.sprintId ?? BACKLOG)) {
+    const patch = {}
+    if (estimate !== undefined) patch.estimate = hours(estimate)
+    if (spent !== undefined) patch.spent = hours(spent)
+    return patch
+  }
+  const before = task.sprintHours?.[sprintId] || {}
+  const next = {
+    estimate: estimate !== undefined ? hours(estimate) : hours(before.estimate),
+    spent: spent !== undefined ? hours(spent) : hours(before.spent)
+  }
+  const kept = { ...(task.sprintHours || {}) }
+  if (next.estimate || next.spent) kept[sprintId] = next
+  else delete kept[sprintId]
+  return { sprintHours: kept }
 }
 
 /** Starts the clock, closing anything already running on the same task. */
@@ -301,10 +422,16 @@ export const touchTask = (task, patch = {}) => {
     if (patch.status === 'Closed') dates.closedAt = day
     else if (task.status === 'Closed') dates.closedAt = ''
   }
-  const merged = { ...task, ...dates, ...patch }
+  // Changing sprint swaps the hours over to the new sprint's own (see hoursOnMove).
+  const moved = typeof patch.sprintId === 'string' && patch.sprintId !== (task.sprintId ?? BACKLOG)
+  const carried = moved ? hoursOnMove(task, patch) : {}
+  const merged = { ...task, ...dates, ...patch, ...carried }
+  if ('entries' in patch || moved) {
+    merged.entries = stampEntries(merged.entries || [], task.sprintId ?? BACKLOG, merged.sprintId ?? BACKLOG)
+  }
   const changes = []
   for (const [key, label] of TRACKED) {
-    if (!(key in patch) && !(key in dates)) continue
+    if (!(key in patch) && !(key in dates) && !(key in carried)) continue
     const before = shown(task[key])
     const after = shown(merged[key])
     if (before !== after) changes.push(key === 'notes' ? `${label} edited` : `${label}: ${before || '—'} → ${after || '—'}`)
@@ -314,6 +441,8 @@ export const touchTask = (task, patch = {}) => {
     ...task,
     ...dates,
     ...patch,
+    ...carried,
+    ...(merged.entries ? { entries: merged.entries } : {}),
     history,
     updatedAt: now,
     notesAt: noteChanged ? now : task.notesAt || ''
@@ -371,7 +500,12 @@ export function pruneSprintIds(people, sprints) {
     if (!person.tasks.some(orphan)) return person
     return {
       ...person,
-      tasks: person.tasks.map((task) => (orphan(task) ? { ...task, sprintId: BACKLOG } : task))
+      // The hours it had in that sprint stay with it, as the backlog's.
+      tasks: person.tasks.map((task) =>
+        orphan(task)
+          ? { ...task, sprintId: BACKLOG, entries: (task.entries || []).map((e) => (e.sprintId === task.sprintId ? { ...e, sprintId: BACKLOG } : e)) }
+          : task
+      )
     }
   })
 }

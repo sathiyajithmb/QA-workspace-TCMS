@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field, ConfigDict, field_validator, model_valida
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
-from .models import ResourceSprint, ResourceItem, ResourceImport, ResourceTimeEntry, ResourceEmailSettings, ResourceScrumBoard
+from .models import ResourceSprint, ResourceItem, ResourceImport, ResourceTimeEntry, ResourceEmailSettings, ResourceScrumBoard, User
 
 HEADERS = ['Item ID','Start Date','Sprint Item / Task','Test Activity','Tester','Priority',
            'Est. Hrs','Actual Hrs','Completion %','End Date','Status','Impediment',
@@ -572,6 +572,12 @@ def create_resource_router(db, user, elevated, obj, data, audit):
             row.data = payload
         s.commit()
         return {'ok': True}
+
+    @router.get('/email/recipients')
+    def email_recipients(s:Session=Depends(db), u=Depends(manager)):
+        """Active users an email can be addressed to, so senders pick people instead of typing addresses."""
+        rows = s.scalars(select(User).where(User.active == True).order_by(User.name, User.email)).all()
+        return [{'id':x.id, 'name':x.name, 'email':x.email} for x in rows if x.email]
 
     @router.post('/email/summary')
     def send_summary_email(body:SummaryEmailIn, s:Session=Depends(db), u=Depends(manager)):

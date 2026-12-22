@@ -26,6 +26,13 @@ export default function TestCases({projectId, canWrite, api, onChanged}: Props) 
   const [error,setError]=useState('');
   const [busy,setBusy]=useState(false);
   const [importResult,setImportResult]=useState<Row|null>(null);
+  // A workbook that has been chosen and is waiting for its sheet to be picked.
+  const [pendingImport,setPendingImport]=useState<{file:File;sheets:string[];sheet:string}|null>(null);
+  // The suite open in the Suites view: an Excel import goes into it.
+  const [suite,setSuite]=useState<{id:number|null;name:string}>({id:null,name:''});
+  const [imports,setImports]=useState(0);
+  const importSuiteId=view==='suites'?suite.id:(Number(form.folderFilter)||null);
+  const importSuiteName=view==='suites'?suite.name:(folders.find(f=>f.id===importSuiteId)?.name??'');
   const [details,setDetails]=useState<Row|null>(null);
   const field=(name:string,label:string,type='text',required=false)=><Field key={name} name={name} label={label} type={type} required={required} value={form[name]??''} onChange={value=>setForm(prev=>({...prev,[name]:value}))}/>;
   const select=(name:string,label:string,options:string[])=><SelectField label={label} value={form[name]??''} onChange={value=>setForm(prev=>({...prev,[name]:value}))} items={options.map(value=>({value,label:value}))}/>;
@@ -57,13 +64,28 @@ export default function TestCases({projectId, canWrite, api, onChanged}: Props) 
   const download=async(path:string,name:string)=>{
     await run(async()=>{const blob=await api(path) as Blob;const url=URL.createObjectURL(blob);const link=document.createElement('a');link.href=url;link.download=name;link.click();URL.revokeObjectURL(url);},false);
   };
-  const importExcel=async(file:File)=>{
+  /** Reads the sheet names from a chosen workbook so one can be picked before it is uploaded. */
+  const chooseWorkbook=async(file:File)=>{
+    if(busy||!projectId||!canWrite)return;
+    setError('');setImportResult(null);setPendingImport(null);
+    try{
+      const {default:XLSX}=await import('xlsx-js-style');
+      const workbook=XLSX.read(await file.arrayBuffer(),{type:'array',bookSheets:true});
+      const sheets:string[]=workbook.SheetNames??[];
+      if(!sheets.length)throw new Error('The workbook has no sheets');
+      const active=(workbook.Workbook as {WBView?:{activeTab?:number}[]}|undefined)?.WBView?.[0]?.activeTab;
+      setPendingImport({file,sheets,sheet:sheets[typeof active==='number'&&sheets[active]?active:0]});
+    }catch(reason){setError(reason instanceof Error?reason.message:'Could not read the Excel workbook');}
+  };
+  const importExcel=async(file:File,sheetName:string)=>{
     if(busy||!projectId||!canWrite)return;
     setBusy(true);setError('');setImportResult(null);
     try{
       const body=new FormData();body.append('file',file);
-      const result=await api(`/cases/import.xlsx?project_id=${projectId}`,{method:'POST',body});
-      setImportResult({...result,filename:file.name});
+      const result=await api(`/cases/import.xlsx?project_id=${projectId}${importSuiteId?`&folder_id=${importSuiteId}`:''}&sheet_name=${encodeURIComponent(sheetName)}`,{method:'POST',body});
+      setPendingImport(null);
+      setImportResult({...result,filename:file.name,suite:importSuiteId?importSuiteName:''});
+      setImports(n=>n+1);
       setForm({});setCaseId(0);setSelectedCases([]);setDetails(null);
       await refresh();await onChanged();
     }catch(reason){setError(reason instanceof Error?reason.message:String(reason));}
@@ -119,7 +141,7 @@ export default function TestCases({projectId, canWrite, api, onChanged}: Props) 
       <button className="secondary" onClick={()=>setDetails(null)}>Close details</button>
     </Panel>}
       {projectId>0&&<div className="suites-switch" role="tablist" aria-label="Test case view"><button type="button" role="tab" aria-selected={view==='suites'} className={view==='suites'?'on':'secondary'} onClick={()=>setView('suites')}>Suites</button><button type="button" role="tab" aria-selected={view==='sheet'} className={view==='sheet'?'on':'secondary'} onClick={()=>setView('sheet')}>Sheet</button></div>}
-      {projectId>0&&view==='suites'&&<TestSuites projectId={projectId} canWrite={canWrite} api={api} onChanged={async()=>{await onChanged();await refresh();}}/>}
+      {projectId>0&&view==='suites'&&<TestSuites projectId={projectId} canWrite={canWrite} api={api} onSelectSuite={setSuite} reloadSignal={imports} onChanged={async()=>{await onChanged();await refresh();}}/>}
       {projectId>0&&view==='sheet'&&<><Panel title="Test repository" className="test-repository"><label><input type="checkbox" checked={showArchived} onChange={e=>setShowArchived(e.target.checked)}/> Include archived cases</label><div className="grid"><Field name="caseSearch" label="Search title" value={form.caseSearch??''} onChange={v=>setForm(f=>({...f,caseSearch:v}))}/><SelectField label="Priority filter" value={form.priorityFilter??''} onChange={v=>setForm(f=>({...f,priorityFilter:v}))} items={priorities.map(x=>({value:x,label:x}))}/><SelectField label="Folder" value={form.folderFilter??''} onChange={v=>setForm(f=>({...f,folderFilter:v}))} items={[{value:'',label:'All folders'},...folders.map(f=>({value:f.id,label:f.name}))]}/><button onClick={()=>void loadCases(`/cases?project_id=${projectId}&q=${encodeURIComponent(form.caseSearch??'')}${form.priorityFilter?`&priority=${form.priorityFilter}`:''}${form.folderFilter?`&folder_id=${form.folderFilter}`:''}${showArchived?'&include_archived=true':''}`).then(setCases).catch(e=>setError(String(e)))}>Search</button></div><p>{cases.length} test cases shown. Scroll inside the table to view all rows and columns.</p><div className="case-sheet"><Table headers={['Select','Case ID','Feature','Test Scenario','Preconditions','Test Steps','Expected Result','Priority','Test Source','Test Type','Actual Result','Sheet Status','Case Status','Version','Actions']}>{cases.map(c=><tr key={c.id}><td><input type="checkbox" checked={selectedCases.includes(c.id)} onChange={e=>setSelectedCases(prev=>e.target.checked?[...prev,c.id]:prev.filter(id=>id!==c.id))}/></td><td>{c.import_metadata?.source_id||`TC-${c.id}`}{importResult?.case_ids?.includes(c.id)&&<small> (Imported)</small>}</td><td>{c.import_metadata?.feature||'-'}</td><td><button className="secondary" onClick={()=>void run(async()=>setDetails(await api(`/cases/${c.id}`)),false)}>{c.title}</button></td>
           <td className="case-content">{c.preconditions||'-'}</td>
           <td className="case-content">{(c.steps??[]).map((step:Row,index:number)=>`${index+1}. ${step.action??''}`).join('\n')||c.import_metadata?.test_steps||'-'}</td>
@@ -164,12 +186,23 @@ export default function TestCases({projectId, canWrite, api, onChanged}: Props) 
         </Panel>}</>}
     <Panel title="Excel import">
       <button type="button" disabled={!projectId||!canWrite||busy} aria-describedby="excel-import-help" onClick={()=>fileInput.current?.click()}>{busy?'Importing...':'Import Excel'}</button>
-      <input ref={fileInput} type="file" accept=".xlsx" style={{display:'none'}} disabled={!projectId||!canWrite||busy} onChange={event=>{const file=event.target.files?.[0];event.target.value='';if(file)void importExcel(file);}}/>
+      <input ref={fileInput} type="file" accept=".xlsx" style={{display:'none'}} disabled={!projectId||!canWrite||busy} onChange={event=>{const file=event.target.files?.[0];event.target.value='';if(file)void chooseWorkbook(file);}}/>
+      {pendingImport&&<div className="grid" role="group" aria-label="Choose the sheet to import">
+        <label>Sheet in <strong>{pendingImport.file.name}</strong>
+          <select value={pendingImport.sheet} disabled={busy} onChange={event=>setPendingImport(prev=>prev&&{...prev,sheet:event.target.value})}>
+            {pendingImport.sheets.map(name=><option key={name} value={name}>{name}</option>)}
+          </select>
+        </label>
+        <button type="button" disabled={busy} onClick={()=>void importExcel(pendingImport.file,pendingImport.sheet)}>Import sheet</button>
+        <button type="button" className="secondary" disabled={busy} onClick={()=>setPendingImport(null)}>Cancel</button>
+      </div>}
       {(!projectId||!canWrite)&&<p id="excel-import-help">{!projectId?'Select a project from Workspace first. If the list is empty, an administrator must add you to a project with the Tester role or higher.':'Import requires the Tester role or higher in this project.'}</p>}
       {projectId>0&&!canWrite&&<p>Your project role allows viewing only. Ask an administrator for permission to import or edit cases.</p>}
+      {projectId>0&&canWrite&&<p className="muted">{importSuiteId?<>Imported cases go into the suite <strong>{importSuiteName}</strong>.</>:'No suite is selected, so imported cases go under “No suite”. Open a suite on the Suites tab first to import into it.'}</p>}
       {busy&&<p role="status">Importing workbook...</p>}
       {importResult&&<div role="status">
-        <p><strong>{importResult.filename}</strong>: {importResult.imported} imported, {importResult.errors.length} rows skipped.</p>
+        <p><strong>{importResult.filename}</strong>{importResult.sheet_name?<> (sheet <strong>{importResult.sheet_name}</strong>)</>:''}: {importResult.imported} imported{importResult.suite?<> into <strong>{importResult.suite}</strong></>:''}, {importResult.errors.length} rows skipped.</p>
+        {(importResult.warnings??[]).map((text:string)=><p key={text} className="warning" role="alert">⚠ {text}</p>)}
         {importResult.errors.length>0&&<Table headers={['Excel row','Reason']}>
           {importResult.errors.map((item:Row)=><tr key={item.row}><td>{item.row}</td><td>{item.error}</td></tr>)}
         </Table>}

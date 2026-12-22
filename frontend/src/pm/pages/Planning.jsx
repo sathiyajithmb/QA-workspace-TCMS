@@ -30,6 +30,7 @@ import {
   spentHours,
   sprintLabel,
   sprintRange,
+  movedOnHours,
   timeTotals,
   touchTask
 } from '../lib/scrum'
@@ -253,7 +254,14 @@ export default function Planning({ trackerView = undefined, toolsRef, sharedSpri
           : { key: '', dir: 'asc' }
     )
 
+  // Hours are kept per sprint, so these are this sprint's own figures. Tasks that have since
+  // moved on keep what was estimated and logged here; that is shown beside the totals.
   const totals = useMemo(() => timeTotals(rows), [rows])
+  const movedOn = useMemo(() => {
+    if (!sprint) return null
+    const picked = splitIds(view.planPersonId)
+    return movedOnHours(picked.length ? people.filter((p) => picked.includes(p.id)) : people, sprint.id)
+  }, [people, sprint, view.planPersonId])
   const pivot = useMemo(
     () => {
       if (view.planGroupBy === 'status') return pivotRows(rows, byStatus)
@@ -400,6 +408,14 @@ export default function Planning({ trackerView = undefined, toolsRef, sharedSpri
             <span>{h(totals.spent) || '0'}</span>
             <small>spent</small>
           </div>
+          {movedOn && movedOn.tasks > 0 && (
+            <div title="Hours estimated and logged in this sprint on tasks that have since moved to another sprint. They are not in the totals above.">
+              <span>
+                {h(movedOn.estimate) || '0'} / {h(movedOn.spent) || '0'}
+              </span>
+              <small>est. / spent on {movedOn.tasks} moved-on</small>
+            </div>
+          )}
           {totals.tasks > totals.estimated && (
             <div>
               <span>{totals.tasks - totals.estimated}</span>

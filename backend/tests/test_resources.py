@@ -228,3 +228,16 @@ def test_team_tracker_role_checks(client, source, role, allowed):
     assert client.put(f"/api/resources/items/{item['id']}",json={'item_id':'X','task':'Updated'}).status_code==expected
     assert client.patch(f"/api/resources/items/{item['id']}/archive").status_code==expected
     assert import_csv(client,tracker([['X','','Extra','','','High','','','','','Not Started','','','','','','']],'Extra')).status_code==expected
+
+
+def test_email_recipients_lists_active_users_only(client):
+    listed=client.get('/api/resources/email/recipients')
+    assert listed.status_code==200, listed.text
+    emails=[row['email'] for row in listed.json()]
+    assert 'admin@example.test' in emails
+    assert all(set(row)=={'id','name','email'} for row in listed.json())
+    created=client.post('/api/users',json={'email':'gone@example.local','name':'Gone','password':'Gone12345678!','roles':['tester']})
+    assert created.status_code==200, created.text
+    assert 'gone@example.local' in [row['email'] for row in client.get('/api/resources/email/recipients').json()]
+    assert client.patch(f"/api/users/{created.json()['id']}",json={'active':False}).status_code==200
+    assert 'gone@example.local' not in [row['email'] for row in client.get('/api/resources/email/recipients').json()]

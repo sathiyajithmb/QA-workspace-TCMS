@@ -453,6 +453,146 @@ def test_case_excel_import_summary_and_display_data(client):
     assert client.post(f"/api/cases/import.xlsx?project_id={project['id']}", files={'file': ('cases.xlsx', buffer.getvalue())}).status_code == 403
 
 
+def test_case_excel_import_lands_in_the_selected_suite(client):
+    project = make_project(client)
+    other = client.post('/api/projects', json={'key': 'OTHR', 'name': 'Other', 'description': ''}).json()
+    suite = client.post(f"/api/folders?project_id={project['id']}&name=Checkout").json()
+    foreign = client.post(f"/api/folders?project_id={other['id']}&name=Elsewhere").json()
+    book = Workbook()
+    sheet = book.active
+    sheet.append(['title', 'priority', 'kind', 'steps'])
+    sheet.append(['Pay by card', 'High', 'Manual', '[]'])
+    buffer = io.BytesIO()
+    book.save(buffer)
+    result = client.post(f"/api/cases/import.xlsx?project_id={project['id']}&folder_id={suite['id']}", files={'file': ('cases.xlsx', buffer.getvalue())})
+    assert result.status_code == 200, result.text
+    assert result.json()['folder_id'] == suite['id']
+    case = client.get(f"/api/cases/{result.json()['case_ids'][0]}").json()
+    assert case['folder_id'] == suite['id']
+    # A suite of another project is refused, and no suite leaves the cases unsorted.
+    assert client.post(f"/api/cases/import.xlsx?project_id={project['id']}&folder_id={foreign['id']}", files={'file': ('cases.xlsx', buffer.getvalue())}).status_code == 400
+    plain = client.post(f"/api/cases/import.xlsx?project_id={project['id']}", files={'file': ('cases.xlsx', buffer.getvalue())}).json()
+    assert client.get(f"/api/cases/{plain['case_ids'][0]}").json()['folder_id'] is None
+
+
+def test_case_excel_import_reads_the_chosen_sheet(client):
+    project = make_project(client)
+    book = Workbook()
+    first = book.active
+    first.title = 'Notes'
+    first.append(['nothing', 'useful'])
+    second = book.create_sheet('Regression')
+    second.append(['title', 'priority', 'kind', 'steps'])
+    second.append(['Pay by card', 'High', 'Manual', '[]'])
+    buffer = io.BytesIO()
+    book.save(buffer)
+    url = f"/api/cases/import.xlsx?project_id={project['id']}"
+    # Picking the sheet imports from it, whichever one the workbook opens on.
+    picked = client.post(f"{url}&sheet_name=Regression", files={'file': ('cases.xlsx', buffer.getvalue())})
+    assert picked.status_code == 200, picked.text
+    assert picked.json()['imported'] == 1 and picked.json()['sheet_name'] == 'Regression'
+    # Without a choice the active (first) sheet is read, as before, and it has no case columns.
+    assert client.post(url, files={'file': ('cases.xlsx', buffer.getvalue())}).status_code == 400
+    # A sheet the workbook does not have is refused.
+    missing = client.post(f"{url}&sheet_name=Nope", files={'file': ('cases.xlsx', buffer.getvalue())})
+    assert missing.status_code == 400 and 'Nope' in missing.json()['detail']
+
+
+def test_case_excel_import_warns_about_missing_optional_columns(client):
+    project = make_project(client)
+    book = Workbook()
+    sheet = book.active
+    sheet.append(['Test Scenario', 'Test Steps'])
+    sheet.append(['Pay by card', '1. Open checkout'])
+    buffer = io.BytesIO()
+    book.save(buffer)
+    result = client.post(f"/api/cases/import.xlsx?project_id={project['id']}", files={'file': ('cases.xlsx', buffer.getvalue())})
+    # No Priority or Test Type column: a warning, and the cases come in with the defaults.
+    assert result.status_code == 200, result.text
+    body = result.json()
+    assert body['imported'] == 1 and len(body['warnings']) == 1
+    assert 'Priority' in body['warnings'][0] and 'Test Type' in body['warnings'][0]
+    case = client.get(f"/api/cases/{body['case_ids'][0]}").json()
+    assert case['priority'] == 'Medium' and case['kind'] == 'Manual'
+    # A complete sheet raises no warning.
+    full = Workbook()
+    full.active.append(['title', 'priority', 'kind', 'steps'])
+    full.active.append(['Pay by card', 'High', 'Manual', '[]'])
+    out = io.BytesIO()
+    full.save(out)
+    complete = client.post(f"/api/cases/import.xlsx?project_id={project['id']}", files={'file': ('cases.xlsx', out.getvalue())})
+    assert complete.json()['warnings'] == []
+
+
+def test_case_excel_import_accepts_a_test_title_column(client):
+    project = make_project(client)
+    book = Workbook()
+    sheet = book.active
+    sheet.append(['TestCase ID', 'Feature', 'Test Title', 'Summary', 'Preconditions', 'Test Steps', 'Expected Result'])
+    sheet.append(['IC-001', 'App Access & Shell', 'Check IC Settings tab visibility', 'Verify tabs', 'UAT accounts', '1. Log in\n2. Open Settings', 'Only allowed tabs show'])
+    buffer = io.BytesIO()
+    book.save(buffer)
+    result = client.post(f"/api/cases/import.xlsx?project_id={project['id']}", files={'file': ('cases.xlsx', buffer.getvalue())})
+    assert result.status_code == 200, result.text
+    body = result.json()
+    assert body['imported'] == 1
+    case = client.get(f"/api/cases/{body['case_ids'][0]}").json()
+    assert case['title'] == 'Check IC Settings tab visibility'
+    assert case['import_metadata']['source_id'] == 'IC-001' and case['import_metadata']['summary'] == 'Verify tabs'
+    assert [step['action'] for step in case['steps']] == ['Log in', 'Open Settings']
+    # With no recognisable title column the error names the columns it did find.
+    other = Workbook()
+    other.active.append(['Ref', 'Notes'])
+    out = io.BytesIO()
+    other.save(out)
+    bad = client.post(f"/api/cases/import.xlsx?project_id={project['id']}", files={'file': ('cases.xlsx', out.getvalue())})
+    assert bad.status_code == 400 and '"ref"' in bad.json()['detail'] and '"notes"' in bad.json()['detail']
+
+
+def test_case_excel_import_previous_formats_read_as_before(client):
+    project = make_project(client)
+
+    def upload(rows, query=''):
+        book = Workbook()
+        for row in rows:
+            book.active.append(row)
+        buffer = io.BytesIO()
+        book.save(buffer)
+        return client.post(f"/api/cases/import.xlsx?project_id={project['id']}{query}", files={'file': ('cases.xlsx', buffer.getvalue())})
+
+    # The earlier Test Scenario sheet, complete: no warnings, steps and result mapped as before,
+    # and choosing its (only) sheet by name changes nothing.
+    scenario = [
+        ['-', 'Feature', 'Test Scenario', 'Preconditions', 'Test Steps', 'Expected Result', 'Priority', 'Test Type', 'Actual Result', 'Status'],
+        ['RAD-TC-001', 'Pipeline', 'Verify pipeline loads', 'Admin logged in', '1. Open pipeline.\n2. Observe cards.', 'Cards appear.', 'critical', 'UI/Functional', 'PASS', 'Passed'],
+    ]
+    for query in ('', '&sheet_name=Sheet'):
+        result = upload(scenario, query)
+        assert result.status_code == 200, result.text
+        body = result.json()
+        assert body['imported'] == 1 and body['errors'] == [] and body['warnings'] == []
+        case = client.get(f"/api/cases/{body['case_ids'][0]}").json()
+        assert case['title'] == 'Verify pipeline loads' and case['priority'] == 'Critical' and case['kind'] == 'Manual'
+        assert [s['action'] for s in case['steps']] == ['Open pipeline.', 'Observe cards.']
+        assert case['steps'][-1]['expected'] == 'Cards appear.'
+        assert case['import_metadata']['source_id'] == 'RAD-TC-001' and case['import_metadata']['sheet_status'] == 'Passed'
+    # The plain title/priority/kind/steps sheet (the app's own export layout) still uses JSON steps.
+    plain = upload([['title', 'priority', 'kind', 'steps'], ['Pay by card', 'High', 'Both', '[{"action": "Pay", "expected": "Paid"}]']])
+    assert plain.status_code == 200, plain.text
+    case = client.get(f"/api/cases/{plain.json()['case_ids'][0]}").json()
+    assert case['kind'] == 'Both' and case['steps'] == [{'action': 'Pay', 'expected': 'Paid'}] and plain.json()['warnings'] == []
+    # A plain sheet that also has a newer-style title alias is still read as plain (JSON steps),
+    # and a sheet with both Test Scenario and Test Title still takes its names from Test Scenario.
+    both = upload([['title', 'scenario', 'priority', 'kind', 'steps'], ['Real title', 'Other', 'Low', 'Manual', '[]']])
+    assert both.status_code == 200, both.text
+    assert client.get(f"/api/cases/{both.json()['case_ids'][0]}").json()['title'] == 'Real title'
+    mixed = upload([['Test Title', 'Test Scenario', 'Priority', 'Test Type'], ['New name', 'Old name', 'Low', 'Manual']])
+    assert client.get(f"/api/cases/{mixed.json()['case_ids'][0]}").json()['title'] == 'Old name'
+    # Rows that were skipped before are still skipped, with the same reasons.
+    skipped = upload([['title', 'priority', 'kind'], ['Bad priority', 'Urgent', 'Manual'], ['', 'High', 'Manual']])
+    assert skipped.json()['imported'] == 0 and [e['error'] for e in skipped.json()['errors']] == ['Invalid priority, kind or status', 'Title is required']
+
+
 def test_case_list_is_ordered_oldest_first(client):
     project = make_project(client)
     created_ids = [make_case(client, project["id"])["id"] for _ in range(3)]

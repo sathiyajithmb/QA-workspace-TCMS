@@ -8,6 +8,7 @@ import {
   BACKLOG,
   blankEntry,
   entryHours,
+  estimateIn,
   fromLocalInput,
   hours,
   isRunning,
@@ -15,6 +16,7 @@ import {
   newId,
   sprintLabel,
   spentHours,
+  spentIn,
   startTaskFor,
   stopTimer,
   toLocalInput,
@@ -122,6 +124,18 @@ export default function TaskDialog({ taskId, onClose }) {
     { id: BACKLOG, label: 'Backlog' },
     ...sprints.map((s, i) => ({ id: s.id, label: sprintLabel(s, i) }))
   ]
+  // Hours are kept per sprint: what the task cost in the sprints it has since left.
+  const earlier = [...new Set([...Object.keys(task.sprintHours || {}), ...task.entries.map((e) => e.sprintId)])]
+    .filter((id) => typeof id === 'string' && id !== task.sprintId)
+    .map((id) => ({
+      label: sprintOptions.find((o) => o.id === id)?.label || 'a removed sprint',
+      estimate: estimateIn(task, id),
+      spent: Math.round(spentIn(task, id, now) * 100) / 100
+    }))
+    .filter((e) => e.estimate || e.spent)
+  // Current sprint's hours plus everything the task cost in sprints it has left.
+  const totalSpent = Math.round((spent + earlier.reduce((n, e) => n + e.spent, 0)) * 100) / 100
+  const currentSprintLabel = sprintOptions.find((o) => o.id === task.sprintId)?.label || 'Backlog'
 
   return (
     <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
@@ -178,8 +192,16 @@ export default function TaskDialog({ taskId, onClose }) {
                 <small>
                   {Math.round(spent * 100) / 100} h{task.estimate ? ` of ${task.estimate} h estimated` : ''}
                   {diff !== null && diff !== 0 ? ` (${diff > 0 ? '+' : ''}${diff} h)` : ''}
+                  {' '}in {currentSprintLabel}
+                  {' · '}total {totalSpent} h
                 </small>
               </h3>
+              {earlier.length > 0 && (
+                <p className="muted td-earlier-hours">
+                  Earlier sprints:{' '}
+                  {earlier.map((e) => `${e.label} ${e.spent} h spent${e.estimate ? ` of ${e.estimate} h` : ''}`).join(' · ')}
+                </p>
+              )}
               <div className="td-log">
                 <label>
                   Date
@@ -403,8 +425,16 @@ export default function TaskDialog({ taskId, onClose }) {
                   </dd>
                 </div>
                 <div>
-                  <dt>Total logged time</dt>
-                  <dd className="td-static">{formatClock(spent)}</dd>
+                  <dt>Time spent · current sprint</dt>
+                  <dd className="td-static" title={currentSprintLabel}>
+                    {formatClock(spent)} ({Math.round(spent * 100) / 100} h)
+                  </dd>
+                </div>
+                <div>
+                  <dt>Total time spent · all sprints</dt>
+                  <dd className="td-static">
+                    {formatClock(totalSpent)} ({totalSpent} h)
+                  </dd>
                 </div>
               </dl>
             </section>

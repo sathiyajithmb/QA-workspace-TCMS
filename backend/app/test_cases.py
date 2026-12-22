@@ -17,8 +17,10 @@ def create_test_cases_router(db, user, accessible, require_project_role, obj, da
     router = APIRouter(tags=["Test Cases"])
 
     @router.post('/api/cases/import.xlsx')
-    async def import_cases_xlsx(project_id:int,file:UploadFile=File(...),s:Session=Depends(db),u:User=Depends(user)):
+    async def import_cases_xlsx(project_id:int,folder_id:Optional[int]=None,sheet_name:Optional[str]=None,file:UploadFile=File(...),s:Session=Depends(db),u:User=Depends(user)):
         accessible(s,u,project_id);require_project_role(s,u,project_id,('admin','lead','tester'))
+        # The suite the cases land in: the one selected when the workbook was imported.
+        if folder_id is not None and obj(s,TestFolder,folder_id).project_id!=project_id: raise HTTPException(400,'Suite belongs to another project')
         if not (file.filename or '').lower().endswith('.xlsx'): raise HTTPException(415,'Upload an .xlsx workbook')
         raw=await file.read(5_000_001)
         if len(raw)>5_000_000: raise HTTPException(413,'Workbook exceeds 5 MB')
@@ -27,13 +29,30 @@ def create_test_cases_router(db, user, accessible, require_project_role, obj, da
             workbook=load_workbook(io.BytesIO(raw),read_only=True,data_only=True)
         except Exception as exc: raise HTTPException(400,'Invalid Excel workbook') from exc
         try:
-            sheet=workbook.active
+            # The sheet picked at import time; without one, the workbook's active sheet as before.
+            if sheet_name:
+                if sheet_name not in workbook.sheetnames: raise HTTPException(400,f'Sheet "{sheet_name}" not found in the workbook')
+                sheet=workbook[sheet_name]
+            else: sheet=workbook.active
             rows=sheet.iter_rows(values_only=True)
             headers=[re.sub(r'[_\s]+', ' ', str(value or '').strip().lower()) for value in next(rows,())]
-            sheet_format='test scenario' in headers
-            required={'test scenario','priority','test type'} if sheet_format else {'title','priority','kind'}
-            if not required.issubset(headers):
-                raise HTTPException(400,'Workbook needs Test Scenario, Priority and Test Type columns (or title, priority and kind)')
+            # The column that names each case. Test Scenario / Test Title style sheets list steps as
+            # lines of text; a plain `title` column is the app's own export, with steps as JSON.
+            # Order keeps the earlier behaviour for existing files: Test Scenario, then title, and only
+            # then the newer aliases, so a sheet that worked before is read exactly as it was.
+            title_column=next((name for name in ('test scenario','title','test title','test case title','test case name','scenario') if name in headers),None)
+            sheet_format=title_column is not None and title_column!='title'
+            # Only the title column is essential: a case cannot exist without one. A missing
+            # Priority or Test Type is a warning, and the import goes on with the defaults.
+            if title_column is None:
+                found=', '.join(f'"{str(value).strip()}"' for value in headers if value) or 'none'
+                raise HTTPException(400,f'Sheet "{sheet.title}" needs a Test Scenario, Test Title or title column to name the test cases. Columns found in its first row: {found}')
+            optional=('priority','test type') if sheet_format else ('priority','kind')
+            missing=[name for name in optional if name not in headers]
+            warnings=[]
+            if missing:
+                defaults={'priority':'Medium','test type':'Manual','kind':'Manual'}
+                warnings.append('Missing column'+('s' if len(missing)>1 else '')+': '+', '.join(name.title() for name in missing)+' — imported anyway using '+', '.join(f'{name.title()} = {defaults[name]}' for name in missing))
             named=[name for name in headers if name]
             if len(named)!=len(set(named)):
                 raise HTTPException(400,'Duplicate column headers are not supported')
@@ -48,7 +67,7 @@ def create_test_cases_router(db, user, accessible, require_project_role, obj, da
                         if position is not None and position<len(row) and row[position] is not None:
                             return str(row[position]).strip()
                     return default
-                title=cell('test scenario' if sheet_format else 'title')
+                title=cell(title_column)
                 if not title:
                     errors.append({'row':row_number,'error':'Title is required'});continue
                 if len(title)>300:
@@ -76,6 +95,7 @@ def create_test_cases_router(db, user, accessible, require_project_role, obj, da
                 metadata={
                     'source_id':cell('source id','test case id','testcase id','case id','-',''),
                     'feature':cell('feature'),
+                    'summary':cell('summary'),
                     'test_type':cell('test type'),
                     'actual_result':cell('actual result'),
                     'sheet_status':source_status if sheet_format else cell('sheet status'),
@@ -84,11 +104,11 @@ def create_test_cases_router(db, user, accessible, require_project_role, obj, da
                 }
                 metadata={key:value for key,value in metadata.items() if value}
                 metadata['test_source']='Excel import'
-                case=TestCase(project_id=project_id,title=title,priority=priority,kind=kind,status=status,author_id=u.id,import_metadata=metadata)
+                case=TestCase(project_id=project_id,folder_id=folder_id,title=title,priority=priority,kind=kind,status=status,author_id=u.id,import_metadata=metadata)
                 s.add(case);s.flush()
                 s.add(CaseVersion(case_id=case.id,version=1,preconditions=cell('preconditions','pre conditions'),steps=steps,author_id=u.id))
                 imported+=1;case_ids.append(case.id)
-            audit(s,u.id,'import','test_cases',project_id,project_id,after={'filename':os.path.basename(file.filename or ''),'imported':imported,'errors':errors});s.commit();return {'imported':imported,'errors':errors,'case_ids':case_ids}
+            audit(s,u.id,'import','test_cases',project_id,project_id,after={'filename':os.path.basename(file.filename or ''),'sheet_name':sheet.title,'imported':imported,'errors':errors,'warnings':warnings,'folder_id':folder_id});s.commit();return {'imported':imported,'errors':errors,'warnings':warnings,'case_ids':case_ids,'folder_id':folder_id,'sheet_name':sheet.title}
         finally:
             workbook.close()
     @router.get('/api/cases/export/xlsx')

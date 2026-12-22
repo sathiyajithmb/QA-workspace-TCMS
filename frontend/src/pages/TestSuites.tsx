@@ -23,7 +23,7 @@ const blankDraft = (folder: number | null): Draft => ({id: 0, title: '', state: 
  * a suite tree on the left, the cases of the selected suite on the right, and a
  * work-item style form (title, state, steps grid) to create or edit a case.
  */
-export default function TestSuites({projectId, canWrite, api, onChanged}: {projectId: number; canWrite: boolean; api: Api; onChanged: () => Promise<void>}) {
+export default function TestSuites({projectId, canWrite, api, onChanged, onSelectSuite, reloadSignal = 0}: {projectId: number; canWrite: boolean; api: Api; onChanged: () => Promise<void>; onSelectSuite?: (suite: {id: number | null; name: string}) => void; reloadSignal?: number}) {
   const [folders, setFolders] = useState<Row[]>([]);
   const [cases, setCases] = useState<Row[]>([]);
   const [selected, setSelected] = useState<string | number>(ALL);
@@ -57,7 +57,7 @@ export default function TestSuites({projectId, canWrite, api, onChanged}: {proje
     let live = true;
     load().catch(reason => live && setError(String(reason instanceof Error ? reason.message : reason)));
     return () => { live = false; };
-  }, [load, projectId]);
+  }, [load, projectId, reloadSignal]); // reloadSignal: the page imported cases behind this view's back
 
   const linkedCase = useRef(false);
   const wantedCase = useRef(Number(new URLSearchParams(window.location.search).get('testcase')) || 0);
@@ -101,6 +101,10 @@ export default function TestSuites({projectId, canWrite, api, onChanged}: {proje
   }, [cases]);
   const suiteNameOf = (id: number | null) => (id ? folders.find(f => f.id === id)?.name ?? '' : '');
   const current = typeof selected === 'number' ? folders.find(f => f.id === selected) : undefined;
+  // Tell the page which suite is open, so an Excel import lands in it.
+  const suiteId = current ? current.id as number : null;
+  const suiteLabel = current ? String(current.name) : '';
+  useEffect(() => { onSelectSuite?.({id: suiteId, name: suiteLabel}); }, [onSelectSuite, suiteId, suiteLabel]);
 
   const shown = cases.filter(c => {
     if (c.archived) return false;

@@ -1,4 +1,4 @@
-import { blankPerson, blankTask, hours, newId, spentHours } from './scrum.js'
+import { blankPerson, blankTask, estimateIn, hasEntriesIn, hours, hoursPatch, newId, spentIn } from './scrum.js'
 import { toPlainText } from './richText.js'
 
 /**
@@ -37,11 +37,13 @@ const fieldsOfItem = (item) => ({
 /** The title on the board is "S23-01 · Task"; the tracker keeps the two apart. */
 const bareTitle = (title) => String(title || '').replace(/^\S+ · /, '').trim()
 
-const fieldsOfTask = (task, person) => ({
+// `sprintId` is the sprint the tracker row belongs to: a row carries that one sprint's hours,
+// which are the task's own only while it is still in that sprint.
+const fieldsOfTask = (task, person, sprintId = task.sprintId) => ({
   title: bareTitle(task.title),
   status: task.status,
-  estimate: hours(task.estimate),
-  spent: round(spentHours(task)),
+  estimate: estimateIn(task, sprintId),
+  spent: round(spentIn(task, sprintId)),
   issues: task.issues || 0,
   testCases: task.testCases || 0,
   environment: String(task.environment || '').trim(),
@@ -103,21 +105,41 @@ export function reconcileTracker(people, sprints, trackerSprints, itemsBySprint)
     )
   }
 
+  // A tracker row made for a board task carries that task's id. If the board copy lost its
+  // link (edit or reload while the row was being made), link them again instead of
+  // importing the row as a second task.
+  const rowOfBoardTask = new Map()
+  for (const { item } of itemsById.values()) if (item.board_task_id) rowOfBoardTask.set(item.board_task_id, item)
+  const adopted = new Set()
+
   // ---- tasks already on the board
   const onBoard = new Set()
   for (const person of people) {
     if (person.deleted) {
-      for (const task of person.tasks) if (task.trackerId) onBoard.add(task.trackerId)
+      for (const task of person.tasks) {
+        if (task.trackerId) onBoard.add(task.trackerId)
+        else if (rowOfBoardTask.has(task.id)) onBoard.add(`ri_${rowOfBoardTask.get(task.id).id}`)
+      }
       continue
     }
     for (const task of person.tasks) {
+      if (!task.trackerId && rowOfBoardTask.has(task.id)) {
+        const item = rowOfBoardTask.get(task.id)
+        onBoard.add(`ri_${item.id}`)
+        adopted.add(task.id)
+        patchTask(person.id, task.id, { trackerId: `ri_${item.id}`, trackerBase: sig(fieldsOfItem(item)) })
+        changed = true
+        continue
+      }
       if (!task.trackerId) continue
       const entry = itemsById.get(task.trackerId)
       if (!entry) continue // removed or archived in the tracker: leave the board copy alone
       onBoard.add(task.trackerId)
       const { item } = entry
       const theirs = fieldsOfItem(item)
-      const mine = fieldsOfTask(task, person)
+      // The row's hours are those of the row's own sprint, even once the task has moved on.
+      const rowSprintId = nextSprints.find((s) => key(s.name) === key(entry.sprint.name))?.id ?? task.sprintId
+      const mine = fieldsOfTask(task, person, rowSprintId)
       const base = task.trackerBase
       const tracker = sig(theirs)
       const board = sig(mine)
@@ -136,13 +158,15 @@ export function reconcileTracker(people, sprints, trackerSprints, itemsBySprint)
         const patch = {
           title: `${code}${theirs.title}`,
           status: theirs.status,
-          estimate: theirs.estimate,
           issues: theirs.issues,
           testCases: theirs.testCases,
           environment: theirs.environment,
-          trackerBase: tracker
+          trackerBase: tracker,
+          ...hoursPatch(task, rowSprintId, {
+            estimate: theirs.estimate,
+            spent: hasEntriesIn(task, rowSprintId) ? undefined : theirs.spent
+          })
         }
-        if (!task.entries.length) patch.spent = theirs.spent
         if (key(theirs.tester) !== key(person.name)) {
           // a different tester: the task moves to their card
           const target = ensurePerson(theirs.tester)
@@ -162,7 +186,7 @@ export function reconcileTracker(people, sprints, trackerSprints, itemsBySprint)
   for (const person of people) {
     if (person.deleted) continue
     for (const task of person.tasks) {
-      if (task.trackerId || !String(task.title || '').trim() || !task.sprintId) continue
+      if (task.trackerId || adopted.has(task.id) || !String(task.title || '').trim() || !task.sprintId) continue
       const boardSprint = sprints.find((s) => s.id === task.sprintId)
       const trackerSprint = boardSprint && trackerSprints.find((t) => key(t.name) === key(boardSprint.name))
       if (!trackerSprint) continue

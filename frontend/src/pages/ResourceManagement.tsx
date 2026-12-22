@@ -186,7 +186,9 @@ function ResourceOverview({api,embeddedSprint,sharedSprint,onSharedSprint,action
   },[editor]);
   const visible=useMemo(()=>items.filter(item=>(showArchived||!item.archived)&&(!tester||(item.tester||'Unassigned')===tester)&&(!status||item.status===status)&&(!activity||item.activity===activity)&&(!priority||item.priority===priority)&&(!search||[item.item_id,item.task,item.tester,item.comment].join(' ').toLowerCase().includes(search.toLowerCase()))),[items,showArchived,tester,status,activity,priority,search]);
   const options=(key:string,defaults:string[]=[])=>Array.from(new Set([...defaults,...items.map(item=>String(item[key]??'')).filter(Boolean)])).sort();
-  const work=async(action:()=>Promise<void>)=>{setBusy(true);setError('');setMessage('');try{await action();}catch(e){setError(e instanceof Error?e.message:String(e));}finally{setBusy(false);}};
+  // A second submit while one is running (double click, Enter twice) must not create the task twice.
+  const working=useRef(false);
+  const work=async(action:()=>Promise<void>)=>{if(working.current)return;working.current=true;setBusy(true);setError('');setMessage('');try{await action();}catch(e){setError(e instanceof Error?e.message:String(e));}finally{working.current=false;setBusy(false);}};
   const [roadmap,setRoadmap]=useState<{code:string;title:string}[]>([]);
   useEffect(()=>{let active=true;api('/resources/roadmap').then((d:any)=>{if(active&&Array.isArray(d?.features))setRoadmap(d.features.filter((f:any)=>f.code).map((f:any)=>({code:f.code,title:f.title})));}).catch(()=>{});return()=>{active=false;};},[api,editor?.id]);
   const startAdd=()=>{

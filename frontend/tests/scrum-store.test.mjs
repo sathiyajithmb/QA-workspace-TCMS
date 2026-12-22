@@ -142,6 +142,25 @@ test('a board task deleted without archiving its tracker row is brought back by 
   assert.equal(reconcileTracker([person],sprints,trackerSprints,archived).people[0].tasks.length,0)
 })
 
+test('a board task whose tracker row exists but lost its link is relinked, not imported twice', async () => {
+  const {reconcileTracker}=await import('../src/pm/lib/trackerSync.js')
+  const {normalizeTask}=await import('../src/pm/lib/scrum.js')
+  const person={id:'p1',name:'Alice',deleted:false,tasks:[normalizeTask({id:'tk_new',title:'New task',sprintId:'sp1'})],log:[]}
+  const sprints=[{id:'sp1',name:'Sprint'}]
+  const trackerSprints=[{id:1,name:'Sprint'}]
+  const items={1:[{id:9,item_id:'ITEM-09',tester:'Alice',task:'New task',status:'Not Started',board_task_id:'tk_new'}]}
+  let state={people:[person],sprints}
+  for(let i=0;i<3;i++){
+    const result=reconcileTracker(state.people,state.sprints,trackerSprints,items)
+    assert.equal(result.creates.length,0)
+    state=result
+  }
+  const tasks=state.people.flatMap(p=>p.tasks)
+  assert.equal(tasks.length,1)
+  assert.equal(tasks[0].id,'tk_new')
+  assert.equal(tasks[0].trackerId,'ri_9')
+})
+
 test('archiveTrackerItems archives each distinct tracker row and fails loudly', async () => {
   const {archiveTrackerItems}=await import('../src/pm/lib/trackerSync.js')
   const calls=[]

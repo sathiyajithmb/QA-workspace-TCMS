@@ -2,6 +2,7 @@ import React from 'react'
 import { useEffect, useMemo, useState } from 'react'
 import { BACKLOG, logEvent, isCurrentSprint, sprintLabel, sprintRange, todayISO } from '../lib/scrum'
 import { useScrum } from '../lib/scrumState'
+import RecipientPicker from './RecipientPicker'
 import { renderBugChartPng } from '../lib/bugTrend'
 import {
   defaultReviewPair,
@@ -48,7 +49,7 @@ export default function PlanningSummaryDialog({ onClose, mode = 'planning' }) {
     if (saved.length) return saved
     return parseAddresses(people.map((p) => p.email).join(' '))
   })
-  const [draft, setDraft] = useState('')
+  const boardPeople = useMemo(() => people.map((p) => ({ name: p.name, email: p.email })), [people])
   const [signature, setSignature] = useState(view.emailSignature || '')
   const [subjectEdit, setSubjectEdit] = useState(null)
   const [tab, setTab] = useState('formatted')
@@ -78,16 +79,6 @@ export default function PlanningSummaryDialog({ onClose, mode = 'planning' }) {
   // The chart is drawn once here: the preview shows it inline, and Send attaches the same picture.
   const chartPng = useMemo(() => (summary.trend?.length ? renderBugChartPng(summary.trend) : ''), [summary.trend])
   const previewHtml = chartPng ? summary.html.replace('cid:bugtrend', chartPng) : summary.html
-
-  const addRecipients = (text) => {
-    const found = parseAddresses(text)
-    if (!found.length) return
-    setRecipients((list) => {
-      const known = new Set(list.map((a) => a.toLowerCase()))
-      return [...list, ...found.filter((a) => !known.has(a.toLowerCase()))]
-    })
-    setDraft('')
-  }
 
   const rememberChoices = () =>
     setView((v) => ({ ...v, emailTo: recipients.join(', '), emailSignature: signature }))
@@ -171,30 +162,7 @@ export default function PlanningSummaryDialog({ onClose, mode = 'planning' }) {
         <div className="modal-body mail-body">
           <div className="mail-field">
             <span className="mail-label">To</span>
-            <div className="mail-recipients">
-              {recipients.map((a) => (
-                <span key={a} className={`mail-chip${isValidEmail(a) ? '' : ' bad'}`}>
-                  {a}
-                  <button type="button" aria-label={`Remove ${a}`} onClick={() => setRecipients((l) => l.filter((x) => x !== a))}>
-                    ✕
-                  </button>
-                </span>
-              ))}
-              <input
-                value={draft}
-                placeholder={recipients.length ? 'add someone else…' : 'type an address and press Enter'}
-                onChange={(e) => setDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if (['Enter', ',', ';', ' '].includes(e.key) && draft.trim()) {
-                    e.preventDefault()
-                    addRecipients(draft)
-                  } else if (e.key === 'Backspace' && !draft && recipients.length) {
-                    setRecipients((l) => l.slice(0, -1))
-                  }
-                }}
-                onBlur={() => draft.trim() && addRecipients(draft)}
-              />
-            </div>
+            <RecipientPicker value={recipients} onChange={setRecipients} boardPeople={boardPeople} />
           </div>
 
           <div className="mail-row">
